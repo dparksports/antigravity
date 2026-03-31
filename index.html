@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Antigravity Storyboard Engine — Transform natural language narratives into executable Semantic Recipe DAGs with real-time visualization, simulation, and accountability.">
+  <meta property="og:title" content="Antigravity Storyboard Engine">
+  <meta property="og:description" content="Post-code intent orchestration. Dictate your goal, watch the DAG emerge.">
+  <title>Antigravity — Storyboard Engine</title>
+  <link rel="stylesheet" href="styles.css">
+  
+  <!-- Cytoscape.js for DAG rendering -->
+  <script src="https://unpkg.com/cytoscape@3.28.1/dist/cytoscape.min.js"></script>
+  <!-- Cytoscape dagre layout for hierarchical DAG rendering -->
+  <script src="https://unpkg.com/dagre@0.8.5/dist/dagre.min.js"></script>
+  <script src="https://unpkg.com/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
+
+  <!-- CodeMirror 6 loaded dynamically via esm.sh in editor.js -->
+</head>
+<body class="mode-studio">
+
+<div id="app">
+  <!-- ══ TOP BAR ══ -->
+  <header id="topbar">
+    <div class="logo">
+      <div class="logo-icon">⧫</div>
+      <span>ANTIGRAVITY</span>
+      <span style="color: var(--text-muted); font-weight: 400; font-size: 0.8rem; margin-left: 4px;">Storyboard Engine</span>
+    </div>
+    
+    <div class="stage-indicator" id="stage-indicator">
+      <span class="stage-pip active" data-stage="1" title="The Scenarist"></span>
+      <span class="stage-pip" data-stage="2" title="The Forecaster"></span>
+      <span class="stage-pip" data-stage="3" title="The Chronicler"></span>
+      <span class="stage-pip" data-stage="4" title="The Interrogator"></span>
+      <span class="stage-pip" data-stage="5" title="The Continuity Editor"></span>
+      <span style="font-size: 0.7rem; color: var(--text-muted); margin-left: 8px;" id="stage-label">Stage 1 — The Scenarist</span>
+    </div>
+    
+    <div class="actions">
+      <button class="btn-icon" id="btn-settings" title="Settings">⚙</button>
+      <button class="btn-icon" id="btn-new" title="New Narrative">✦</button>
+    </div>
+  </header>
+
+  <!-- ══ LEFT PANEL — Narrative Editor ══ -->
+  <section id="panel-editor">
+    <div class="panel-header">
+      <span>Director's Narrative</span>
+      <span class="badge" id="word-count">0 words</span>
+    </div>
+    
+    <!-- CodeMirror mount point -->
+    <div id="narrative-editor"></div>
+    
+    <div class="editor-footer">
+      <button class="mic-btn" id="btn-mic" title="Director's Mic — Voice Input">🎙</button>
+      <div class="parse-status" id="parse-status">
+        <span class="dot"></span>
+        <span id="parse-status-text">Ready</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ CENTER PANEL — DAG Canvas ══ -->
+  <section id="panel-canvas">
+    <div id="cy-container"></div>
+    
+    <!-- Canvas floating controls -->
+    <div class="canvas-controls" id="canvas-controls">
+      <button class="btn btn-primary" id="btn-preview" disabled>
+        ▶ Preview
+      </button>
+      <button class="btn btn-secondary" id="btn-fit" title="Fit to view">⊞</button>
+    </div>
+
+    <!-- Drop zone for .recipe files -->
+    <div class="drop-zone" id="drop-zone">
+      <span class="drop-zone-text">Drop .recipe file to load</span>
+    </div>
+
+    <!-- Stage 2: Trailer Overlay -->
+    <div class="stage-overlay" id="trailer-overlay">
+      <div class="trailer-content">
+        <div class="trailer-header">
+          <span>Simulation Trailer — The Forecaster</span>
+        </div>
+        <div id="trailer-text"></div>
+        <span class="trailer-cursor" id="trailer-cursor"></span>
+        <div class="trailer-actions" id="trailer-actions" style="display:none;">
+          <button class="btn btn-primary" id="btn-accept-trailer">✓ Accept & Execute</button>
+          <button class="btn btn-secondary" id="btn-revise-trailer">← Revise</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 3: Scrubber Overlay -->
+    <div class="stage-overlay" id="scrubber-overlay">
+      <div class="scrubber-header">
+        <span style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1.5px; color: var(--text-muted);">
+          Dual-Track Scrubber — The Chronicler
+        </span>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-ghost" id="btn-replay">↻ Replay</button>
+          <button class="btn btn-secondary" id="btn-back-to-dag">← Back to DAG</button>
+        </div>
+      </div>
+      <div class="scrubber-tracks" id="scrubber-tracks"></div>
+      <div class="scrubber-control">
+        <button class="btn-icon" id="btn-play-scrubber" title="Play/Pause">▶</button>
+        <input type="range" class="scrubber-slider" id="scrubber-slider" min="0" max="100" value="0">
+        <button class="playback-speed" id="playback-speed">1×</button>
+        <span style="font-size: 0.75rem; color: var(--text-muted); font-family: var(--font-mono);" id="scrubber-time">0:00</span>
+      </div>
+    </div>
+
+    <!-- Stage 5: Retroactive Diff Overlay -->
+    <div class="stage-overlay" id="retrodiff-overlay">
+      <div class="scrubber-header">
+        <span style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1.5px; color: var(--text-muted);">
+          Retroactive Diff — The Continuity Editor
+        </span>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-primary" id="btn-accept-mutation">✓ Accept Changes</button>
+          <button class="btn btn-secondary" id="btn-undo-mutation">← Undo</button>
+        </div>
+      </div>
+      <div class="retro-diff" id="retro-diff-content"></div>
+    </div>
+  </section>
+
+  <!-- ══ RIGHT PANEL — JSON Inspector ══ -->
+  <section id="panel-inspector">
+    <div class="panel-header">
+      <span>Semantic Recipe</span>
+      <span class="badge" id="node-count">0 nodes</span>
+    </div>
+    
+    <div class="inspector-toolbar">
+      <button class="btn btn-ghost" id="btn-download" title="Download .recipe">⬇ .recipe</button>
+      <button class="btn btn-ghost" id="btn-copy-json" title="Copy JSON">⎘ Copy</button>
+      <button class="btn btn-ghost" id="btn-export-png" title="Export storyboard as PNG">🖼 Export</button>
+    </div>
+
+    <pre id="json-output"><span style="color: var(--text-muted); font-style: italic;">Parse a narrative to see the Semantic Recipe…</span></pre>
+  </section>
+</div>
+
+<!-- ══ MODALS ══ -->
+
+<!-- WebLLM Engine Bay / Boot Sequence Modal -->
+<div class="modal-backdrop active" id="engine-bay-modal" style="z-index: 9999;">
+  <div class="modal" style="position: relative; text-align: center; max-width: 500px;">
+    <div class="modal-title" style="justify-content: center; font-size: 1.3rem;">
+      <span style="color: var(--accent-primary);">⚡</span> Antigravity Engine Bay
+    </div>
+    <p style="font-size: 0.95rem; color: var(--text-trailer); margin-top: 10px; margin-bottom: 24px; line-height: 1.5;">
+      The Scenarist uses a Semantic Parser to extract meaning from your intent. 
+      You can run the parsing engine locally in your browser to maintain strict privacy.
+    </p>
+    
+    <div style="background: var(--bg-primary); border: 1px solid var(--edge-color); border-radius: 8px; padding: 20px; margin-bottom: 20px;">
+      <p style="font-weight: 600; font-size: 0.9rem; margin-bottom: 8px;">Option 1: Download WebLLM Local Engine</p>
+      <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 16px;">Downloads ~1.2GB quantized model to WebGPU memory. First load only.</p>
+      <button class="btn btn-primary" id="btn-boot-webllm" style="width: 100%; justify-content: center;">
+        Download & Boot Local Engine
+      </button>
+      <div id="webllm-progress" style="display: none; margin-top: 12px;">
+        <div style="height: 4px; background: var(--bg-elevated); border-radius: 2px; overflow: hidden;">
+          <div id="webllm-progress-bar" style="height: 100%; width: 0%; background: var(--accent-primary); transition: width 0.2s;"></div>
+        </div>
+        <div id="webllm-progress-text" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 6px;"></div>
+      </div>
+    </div>
+
+    <div style="margin-bottom: 20px;">
+      <span style="font-size: 0.8rem; color: var(--text-muted); letter-spacing: 2px; text-transform: uppercase;">— OR —</span>
+    </div>
+
+    <div style="background: var(--bg-primary); border: 1px solid var(--edge-color); border-radius: 8px; padding: 20px;">
+      <p style="font-weight: 600; font-size: 0.9rem; margin-bottom: 8px;">Option 2: Bypass with API Key</p>
+      <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 16px;">Instant access. Bring your own key (stored only in local storage).</p>
+      <input type="password" class="directors-note-input" id="quick-api-key" placeholder="sk-..." style="min-height: auto; padding: 10px 12px; font-size: 0.85rem; margin-bottom: 10px;">
+      <button class="btn btn-secondary" id="btn-boot-api" style="width: 100%; justify-content: center;">
+        Boot Cloud API Engine
+      </button>
+    </div>
+    
+    <button class="btn btn-ghost" id="btn-boot-heuristic" style="margin-top: 16px; font-size: 0.75rem;">
+      Skip for now (Use Basic Heuristic Engine)
+    </button>
+  </div>
+</div>
+
+<!-- Interrogator Dialog (Stage 4) -->
+<div class="modal-backdrop" id="interrogator-modal">
+  <div class="modal" style="position: relative;">
+    <button class="modal-close" id="interrogator-close">✕</button>
+    <div class="modal-title">
+      <span>🔍</span> The Interrogator — Accountability Report
+    </div>
+    <div id="interrogator-defense"></div>
+    <div style="margin-top: 20px;">
+      <label style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-bottom: 6px;">
+        Director's Note (override for future runs):
+      </label>
+      <textarea class="directors-note-input" id="directors-note-input" placeholder="e.g., 'Ordering coffee doesn't violate sleep, just leave it on the porch.'"></textarea>
+      <div style="display: flex; gap: 8px; margin-top: 12px;">
+        <button class="btn btn-gold" id="btn-submit-note">🎬 Submit Director's Note</button>
+        <button class="btn btn-ghost" id="btn-dismiss-interrogator">Dismiss</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Assumption Resolution Modal (inline on canvas — dynamically positioned) -->
+<div class="modal-backdrop" id="assumption-modal">
+  <div class="modal" style="position: relative; max-width: 400px;">
+    <button class="modal-close" id="assumption-close">✕</button>
+    <div class="modal-title">
+      <span style="color: var(--assumption-glow);">⚡</span> Assumed Step Detected
+    </div>
+    <p id="assumption-text" style="font-size: 0.9rem; color: var(--text-trailer); margin-bottom: 16px; line-height: 1.6;"></p>
+    <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 16px;">
+      This step was inferred to make the logic work. You didn't explicitly request it.
+    </p>
+    <div style="display: flex; gap: 8px;">
+      <button class="btn btn-primary" id="btn-approve-assumption">✓ Approve</button>
+      <button class="btn btn-gold" id="btn-refine-assumption">✎ Refine</button>
+      <button class="btn btn-danger" id="btn-reject-assumption">✕ Reject</button>
+    </div>
+    <div id="refine-input-container" style="display: none; margin-top: 12px;">
+      <textarea class="directors-note-input" id="refine-input" placeholder="How should this step actually work?"></textarea>
+      <button class="btn btn-primary" style="margin-top: 8px;" id="btn-apply-refinement">Apply</button>
+    </div>
+  </div>
+</div>
+
+<!-- Settings Panel -->
+<div class="settings-panel" id="settings-panel">
+  <div class="settings-group">
+    <div class="settings-group-title">Parsing Engine</div>
+    <div class="setting-row">
+      <span class="setting-label">Live Parse (as you type)</span>
+      <div class="toggle active" id="toggle-live-parse"></div>
+    </div>
+    <div class="setting-row">
+      <span class="setting-label">Engine</span>
+      <span class="setting-value" id="setting-engine">Heuristic</span>
+    </div>
+  </div>
+  <div class="settings-group">
+    <div class="settings-group-title">API Keys (BYOK)</div>
+    <div style="margin-bottom: 8px;">
+      <label style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 4px;">OpenAI API Key</label>
+      <input type="password" class="directors-note-input" id="openai-key" placeholder="sk-..." style="min-height: auto; padding: 8px 12px; font-size: 0.8rem;">
+    </div>
+    <div>
+      <label style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 4px;">Anthropic API Key</label>
+      <input type="password" class="directors-note-input" id="anthropic-key" placeholder="sk-ant-..." style="min-height: auto; padding: 8px 12px; font-size: 0.8rem;">
+    </div>
+  </div>
+  <div class="settings-group">
+    <div class="settings-group-title">Display</div>
+    <div class="setting-row">
+      <span class="setting-label">Animate node entry</span>
+      <div class="toggle active" id="toggle-animate"></div>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

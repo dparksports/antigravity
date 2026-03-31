@@ -1,0 +1,921 @@
+// ── app.js ── Main Controller — Finite State Machine Router ──
+// Orchestrates all 5 stages of the Storyboard Engine.
+// Manages view transitions between Studio, Theater, Control Room, and Director's Cut.
+
+import { NarrativeEditor } from './editor.js';
+import { DAGRenderer } from './renderer.js';
+import { CompanionVoice } from './speech-synth.js';
+import { WorldSimulator } from './world-simulator.js';
+import { Ledger } from './ledger.js';
+import { Chronicler } from './chronicler.js';
+import { DualTrackScrubber } from './scrubber.js';
+import { Interrogator } from './interrogator.js';
+import { ContinuityEditor } from './continuity.js';
+import * as Forecaster from './forecaster.js';
+import {
+  showToast, downloadFile, copyToClipboard, deepClone, escapeHtml
+} from './utils.js';
+
+// ══════════════════════════════════════════════════════════════
+// FSM VIEW MODES
+// ══════════════════════════════════════════════════════════════
+
+const MODES = {
+  STUDIO: 'mode-studio',         // Stage 1: 3-panel layout
+  THEATER: 'mode-theater',       // Stage 2: Cinematic trailer overlay
+  CONTROL_ROOM: 'mode-control',  // Stage 3: Scrubber bottom drawer
+  DIRECTORS_CUT: 'mode-cut',     // Stage 5: Retroactive diff overlay
+};
+
+// ══════════════════════════════════════════════════════════════
+// APPLICATION STATE
+// ══════════════════════════════════════════════════════════════
+
+let currentMode = MODES.STUDIO;
+let currentStage = 1;
+let currentRecipe = null;
+let originalRecipe = null; // Before mutations
+
+// Module instances
+let editor, renderer, voice, world, ledger, chronicler, scrubber, interrogator, continuity;
+let worker;
+
+// ══════════════════════════════════════════════════════════════
+// INITIALIZATION
+// ══════════════════════════════════════════════════════════════
+
+document.addEventListener('DOMContentLoaded', async () => {
+  // Engine Bay boot sequence
+  setupEngineBay();
+
+  // Initialize modules
+  await initModules();
+
+  // Load demo narrative
+  loadDemoNarrative();
+
+  // Setup event listeners
+  setupTopBarEvents();
+  setupCanvasEvents();
+  setupInspectorEvents();
+  setupDragAndDrop();
+});
+
+async function initModules() {
+  // Editor (CodeMirror or fallback)
+  editor = new NarrativeEditor(
+    document.getElementById('narrative-editor'),
+    {
+      micBtn: document.getElementById('btn-mic'),
+      statusDot: document.querySelector('#parse-status .dot'),
+      statusText: document.getElementById('parse-status-text'),
+      wordCountEl: document.getElementById('word-count'),
+      onInput: (text) => requestParse(text),
+    }
+  );
+  await editor.init();
+
+  // DAG Renderer (Cytoscape.js)
+  renderer = new DAGRenderer(
+    document.getElementById('cy-container'),
+    {
+      onNodeHover: handleNodeHover,
+      onNodeClick: handleNodeClick,
+      onAssumptionDblClick: handleAssumptionDblClick,
+    }
+  );
+  renderer.init();
+
+  // Companion Voice
+  voice = new CompanionVoice();
+
+  // World Simulator
+  world = new WorldSimulator();
+
+  // Ledger
+  ledger = new Ledger();
+
+  // Chronicler
+  chronicler = new Chronicler(world, ledger);
+
+  // Heartbeat: pulse the executing node on the canvas
+  chronicler.onStepStart((node, stepIndex) => {
+    renderer.setExecuting(node.id);
+    updateHUD(`> Executing step ${stepIndex + 1}: ${node.action}`);
+    // Update execution progress
+    const total = currentRecipe?.script_nodes?.length || 1;
+    updateExecutionProgress(stepIndex + 1, total);
+  });
+
+  chronicler.onStepComplete((node, evt, stepIndex) => {
+    if (evt.divergence_flag) {
+      // Flash the node red briefly before moving on
+      renderer.setExecuting(null);
+    } else {
+      renderer.setExecuting(null);
+    }
+  });
+
+  chronicler.onDivergence((node, evt) => {
+    showToast(`⚠ Divergence: ${node.action}`, 'warning', 4000);
+    // Flash toast with causal defense
+    if (evt.causal_defense) {
+      setTimeout(() => showToast(evt.causal_defense, 'error', 5000), 500);
+    }
+  });
+
+  chronicler.onComplete((log) => {
+    renderer.setExecuting(null);
+    hideExecutionProgress();
+    updateHUD('> Execution complete. Opening Scrubber…');
+    showToast('Execution complete — review the timeline', 'success');
+    // Short delay before showing scrubber so user sees the final state
+    setTimeout(() => renderScrubber(log), 800);
+  });
+
+  // Scrubber
+  scrubber = new DualTrackScrubber(
+    document.getElementById('scrubber-tracks'),
+    {
+      sliderEl: document.getElementById('scrubber-slider'),
+      speedEl: document.getElementById('playback-speed'),
+      timeEl: document.getElementById('scrubber-time'),
+      playBtn: document.getElementById('btn-play-scrubber'),
+      onDivergenceClick: handleDivergenceClick,
+      onNodeClick: handleScrubberNodeClick,
+    }
+  );
+
+  // Interrogator
+  interrogator = new Interrogator(
+    document.getElementById('interrogator-modal'),
+    {
+      defenseContainer: document.getElementById('interrogator-defense'),
+      noteInput: document.getElementById('directors-note-input'),
+      closeBtn: document.getElementById('interrogator-close'),
+      submitBtn: document.getElementById('btn-submit-note'),
+      dismissBtn: document.getElementById('btn-dismiss-interrogator'),
+      companionVoice: voice,
+    }
+  );
+  interrogator.onDirectorsNote = handleDirectorsNote;
+
+  // Continuity Editor
+  continuity = new ContinuityEditor();
+
+  // Web Worker
+  worker = new Worker('ai-orchestrator-worker.js');
+  worker.onmessage = handleWorkerMessage;
+  worker.onerror = (e) => {
+    console.error('Worker error:', e);
+    editor.setIdle();
+    showToast('Parser error', 'error');
+  };
+}
+
+// ══════════════════════════════════════════════════════════════
+// ENGINE BAY BOOT SEQUENCE
+// ══════════════════════════════════════════════════════════════
+
+function setupEngineBay() {
+  const modal = document.getElementById('engine-bay-modal');
+  
+  // WebLLM boot
+  document.getElementById('btn-boot-webllm')?.addEventListener('click', async () => {
+    // Check storage quota first
+    if (navigator.storage?.estimate) {
+      const est = await navigator.storage.estimate();
+      const availableMB = ((est.quota - est.usage) / (1024 * 1024)).toFixed(0);
+      if (availableMB < 1200) {
+        showToast(`Only ${availableMB}MB available. WebLLM needs ~1.2GB. Please use API key instead.`, 'warning', 5000);
+        return;
+      }
+    }
+    
+    const progress = document.getElementById('webllm-progress');
+    progress.style.display = 'block';
+    
+    // Simulated download (WebLLM integration point)
+    showToast('WebLLM download would start here. Using heuristic engine for now.', 'info', 4000);
+    setTimeout(() => closeEngineBay(), 2000);
+  });
+
+  // API key boot
+  document.getElementById('btn-boot-api')?.addEventListener('click', () => {
+    const key = document.getElementById('quick-api-key')?.value?.trim();
+    if (key) {
+      try { localStorage.setItem('antigravity_api_key', key); } catch(e) {}
+      showToast('API key saved. Using cloud engine.', 'success');
+    }
+    closeEngineBay();
+  });
+
+  // Heuristic fallback
+  document.getElementById('btn-boot-heuristic')?.addEventListener('click', () => {
+    closeEngineBay();
+  });
+}
+
+function closeEngineBay() {
+  const modal = document.getElementById('engine-bay-modal');
+  if (modal) {
+    modal.style.opacity = '0';
+    setTimeout(() => modal.remove(), 300);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// PARSING (Web Worker Communication)
+// ══════════════════════════════════════════════════════════════
+
+function requestParse(text) {
+  if (!text || text.trim().length < 5) {
+    currentRecipe = null;
+    updateInspector(null);
+    return;
+  }
+  
+  editor.setThinking();
+  updateHUD('> Dispatching to parser…');
+  worker.postMessage({ type: 'parse', text });
+}
+
+function handleWorkerMessage(e) {
+  const { type, recipe, text, error } = e.data;
+
+  if (type === 'hud') {
+    updateHUD(text);
+  } else if (type === 'result') {
+    editor.setReady();
+    
+    if (recipe) {
+      currentRecipe = recipe;
+      originalRecipe = deepClone(recipe);
+      
+      // Snapshot for time-travel
+      ledger.snapshot(recipe, 'Initial parse');
+      
+      // Render DAG
+      renderer.render(recipe);
+      
+      // Update inspector
+      updateInspector(recipe);
+      
+      // Enable Preview button
+      const previewBtn = document.getElementById('btn-preview');
+      if (previewBtn) previewBtn.disabled = false;
+
+      // Update node count
+      const nodeCount = document.getElementById('node-count');
+      if (nodeCount) {
+        nodeCount.textContent = `${recipe.script_nodes.length} nodes`;
+      }
+
+      updateHUD('> Recipe ready.');
+      updateStage(1);
+    } else {
+      updateHUD('> No actionable content detected.');
+    }
+  } else if (type === 'error') {
+    editor.setIdle();
+    showToast(`Parse error: ${error}`, 'error');
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// DIRECTOR'S HUD (Thinking Stream)
+// ══════════════════════════════════════════════════════════════
+
+function updateHUD(text) {
+  let hud = document.getElementById('directors-hud');
+  if (!hud) {
+    hud = document.createElement('div');
+    hud.id = 'directors-hud';
+    hud.style.cssText = `
+      position: absolute; bottom: 60px; left: 16px; right: 16px;
+      font-family: var(--font-mono); font-size: 0.7rem;
+      color: var(--accent-primary); opacity: 0.6;
+      pointer-events: none; white-space: pre-wrap;
+      max-height: 80px; overflow: hidden;
+    `;
+    document.getElementById('panel-canvas')?.appendChild(hud);
+  }
+  hud.textContent = text;
+  
+  // Auto-fade after 3 seconds
+  clearTimeout(hud._fadeTimer);
+  hud.style.opacity = '0.6';
+  hud._fadeTimer = setTimeout(() => {
+    hud.style.transition = 'opacity 1s';
+    hud.style.opacity = '0';
+  }, 3000);
+}
+
+// ══════════════════════════════════════════════════════════════
+// THREAD PULLER (Bidirectional Highlighting)
+// ══════════════════════════════════════════════════════════════
+
+function handleNodeHover(nodeData, isHovering) {
+  if (isHovering && nodeData.originQuote) {
+    // Highlight the source text in the editor
+    editor.highlightRange(nodeData.originQuote, nodeData.isAssumption);
+  } else {
+    editor.clearHighlights();
+  }
+}
+
+function handleNodeClick(nodeData) {
+  // Highlight the node's JSON in the inspector
+  highlightInInspector(nodeData.id);
+  
+  // Also highlight in editor
+  if (nodeData.originQuote) {
+    editor.highlightRange(nodeData.originQuote, nodeData.isAssumption);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// ASSUMPTION RESOLUTION (Interactive Canvas Mutation)
+// ══════════════════════════════════════════════════════════════
+
+function handleAssumptionDblClick(nodeData) {
+  const modal = document.getElementById('assumption-modal');
+  const textEl = document.getElementById('assumption-text');
+  const refineContainer = document.getElementById('refine-input-container');
+  
+  if (textEl) textEl.textContent = nodeData.fullAction || nodeData.label;
+  if (refineContainer) refineContainer.style.display = 'none';
+  
+  // Approve
+  document.getElementById('btn-approve-assumption').onclick = () => {
+    renderer.approveAssumption(nodeData.id);
+    
+    // Inject assumed context back into narrative
+    if (currentRecipe) {
+      const node = currentRecipe.script_nodes.find(n => n.id === nodeData.id);
+      if (node) {
+        node.is_assumption = false;
+        editor.appendText(node.action + '.');
+      }
+    }
+    
+    modal.classList.remove('active');
+    showToast('Assumption approved', 'success');
+    updateInspector(currentRecipe);
+  };
+  
+  // Refine
+  document.getElementById('btn-refine-assumption').onclick = () => {
+    refineContainer.style.display = 'block';
+  };
+  
+  // Apply refinement
+  document.getElementById('btn-apply-refinement').onclick = () => {
+    const refinement = document.getElementById('refine-input')?.value?.trim();
+    if (refinement && currentRecipe) {
+      const node = currentRecipe.script_nodes.find(n => n.id === nodeData.id);
+      if (node) {
+        node.action = refinement;
+        node.is_assumption = false;
+        node.directors_notes.push({
+          text: refinement,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      renderer.render(currentRecipe);
+      updateInspector(currentRecipe);
+      ledger.snapshot(currentRecipe, `Refined assumption: ${refinement}`);
+    }
+    modal.classList.remove('active');
+    showToast('Assumption refined', 'success');
+  };
+  
+  // Reject
+  document.getElementById('btn-reject-assumption').onclick = () => {
+    if (currentRecipe) {
+      currentRecipe.script_nodes = currentRecipe.script_nodes.filter(n => n.id !== nodeData.id);
+      currentRecipe.edges = currentRecipe.edges.filter(e => e.source !== nodeData.id && e.target !== nodeData.id);
+      renderer.render(currentRecipe);
+      updateInspector(currentRecipe);
+      ledger.snapshot(currentRecipe, 'Rejected assumption');
+    }
+    modal.classList.remove('active');
+    showToast('Assumption rejected', 'info');
+  };
+  
+  // Close
+  document.getElementById('assumption-close').onclick = () => {
+    modal.classList.remove('active');
+  };
+  
+  modal.classList.add('active');
+}
+
+// ══════════════════════════════════════════════════════════════
+// STAGE 2: THE FORECASTER (Simulation Trailer)
+// ══════════════════════════════════════════════════════════════
+
+function startPreview() {
+  if (!currentRecipe) return;
+
+  setMode(MODES.THEATER);
+  updateStage(2);
+
+  const timeline = Forecaster.simulateTimeline(currentRecipe);
+  const conflicts = Forecaster.detectConflicts(currentRecipe);
+  const trailerParts = Forecaster.generateTrailerScript(currentRecipe, conflicts);
+
+  const trailerText = document.getElementById('trailer-text');
+  const trailerCursor = document.getElementById('trailer-cursor');
+  const trailerActions = document.getElementById('trailer-actions');
+
+  if (trailerActions) trailerActions.style.display = 'none';
+  if (trailerCursor) trailerCursor.style.display = 'inline-block';
+
+  Forecaster.renderTrailer(trailerParts, trailerText, trailerCursor, () => {
+    if (trailerActions) trailerActions.style.display = 'flex';
+    
+    // Speak the trailer summary
+    if (voice.available) {
+      const speechParts = trailerParts
+        .filter(p => p.type !== 'spacer')
+        .map(p => p.text);
+      voice.speak(speechParts.join(' '));
+    }
+  });
+}
+
+// ══════════════════════════════════════════════════════════════
+// STAGE 3: THE CHRONICLER (Execution)
+// ══════════════════════════════════════════════════════════════
+
+async function startExecution() {
+  if (!currentRecipe) return;
+
+  // Stay in Studio mode during execution so the DAG is visible
+  // The Chaos Deck overlays on the canvas
+  setMode(MODES.STUDIO);
+  updateStage(3);
+  
+  world.reset();
+  ledger.clearEvents();
+
+  // Render Chaos Deck on the canvas
+  renderChaosDeck();
+
+  // Show execution progress bar
+  showExecutionProgress();
+
+  // Execute the DAG with the 1500ms heartbeat
+  await chronicler.execute(currentRecipe);
+}
+
+function showExecutionProgress() {
+  let bar = document.getElementById('execution-progress');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'execution-progress';
+    bar.style.cssText = `
+      position: absolute; bottom: 60px; left: 50%; transform: translateX(-50%);
+      width: 300px; z-index: 60;
+      background: rgba(17, 24, 39, 0.9); backdrop-filter: blur(8px);
+      border: 1px solid var(--edge-color); border-radius: 12px;
+      padding: 12px 16px;
+    `;
+    bar.innerHTML = `
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+        <span style="font-size: 0.65rem; text-transform: uppercase; letter-spacing: 1.5px; color: var(--text-muted); font-weight: 600;">Executing</span>
+        <span id="exec-step-label" style="font-size: 0.75rem; color: var(--accent-primary); font-family: var(--font-mono);">0/0</span>
+      </div>
+      <div style="height: 4px; background: var(--bg-elevated); border-radius: 2px; overflow: hidden;">
+        <div id="exec-progress-fill" style="height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent-primary), #00b8d4); border-radius: 2px; transition: width 0.3s ease;"></div>
+      </div>
+    `;
+    document.getElementById('panel-canvas')?.appendChild(bar);
+  }
+  bar.style.display = 'block';
+}
+
+function updateExecutionProgress(current, total) {
+  const label = document.getElementById('exec-step-label');
+  const fill = document.getElementById('exec-progress-fill');
+  if (label) label.textContent = `${current}/${total}`;
+  if (fill) fill.style.width = `${(current / total) * 100}%`;
+}
+
+function hideExecutionProgress() {
+  const bar = document.getElementById('execution-progress');
+  if (bar) {
+    bar.style.transition = 'opacity 0.5s';
+    bar.style.opacity = '0';
+    setTimeout(() => bar.remove(), 500);
+  }
+}
+
+function renderScrubber(executionLog) {
+  // Clean up execution UI
+  document.getElementById('chaos-deck')?.remove();
+
+  // Transition to Control Room to show the scrubber
+  setMode(MODES.CONTROL_ROOM);
+
+  // Render the dual-track comparison
+  scrubber.render(currentRecipe.script_nodes, executionLog);
+}
+
+function renderChaosDeck() {
+  let deck = document.getElementById('chaos-deck');
+  if (!deck) {
+    deck = document.createElement('div');
+    deck.id = 'chaos-deck';
+    deck.style.cssText = `
+      position: absolute; top: 16px; right: 16px; z-index: 60;
+      background: rgba(17, 24, 39, 0.9); backdrop-filter: blur(8px);
+      border: 1px solid var(--edge-color); border-radius: var(--radius-md);
+      padding: 12px; min-width: 200px; max-width: 260px;
+    `;
+    deck.innerHTML = `<div style="font-size: 0.65rem; text-transform: uppercase; letter-spacing: 1.5px; color: var(--text-muted); margin-bottom: 8px; font-weight: 600;">Chaos Deck</div>`;
+    document.getElementById('panel-canvas')?.appendChild(deck);
+  } else {
+    // Remove old triggers
+    deck.querySelectorAll('.chaos-trigger').forEach(el => el.remove());
+  }
+
+  if (!currentRecipe) return;
+
+  const triggers = world.generateChaosTriggers(currentRecipe);
+  for (const trigger of triggers) {
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-danger chaos-trigger';
+    btn.style.cssText = 'width: 100%; margin-top: 4px; font-size: 0.75rem; justify-content: flex-start;';
+    btn.textContent = trigger.label;
+    btn.addEventListener('click', () => {
+      trigger.action();
+      showToast(`Chaos triggered: ${trigger.label}`, 'warning');
+    });
+    deck.appendChild(btn);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// STAGE 4: THE INTERROGATOR
+// ══════════════════════════════════════════════════════════════
+
+function handleDivergenceClick(planned, actual) {
+  updateStage(4);
+  interrogator.open(planned, actual);
+}
+
+function handleScrubberNodeClick(data, side) {
+  // Show telemetry JSON in inspector
+  updateInspector(data);
+}
+
+// ══════════════════════════════════════════════════════════════
+// STAGE 5: THE CONTINUITY EDITOR
+// ══════════════════════════════════════════════════════════════
+
+function handleDirectorsNote({ nodeId, note, planned, actual }) {
+  if (!currentRecipe) return;
+
+  updateStage(5);
+
+  // Process the note and mutate the DAG
+  const mutatedRecipe = continuity.processDirectorsNote(currentRecipe, note, nodeId);
+
+  // Generate Retroactive Diff using Shadow Simulation (Trap #3 fix)
+  // Passes execution log which contains world_state_before snapshots
+  const diff = continuity.generateRetroactiveDiff(
+    originalRecipe || currentRecipe,
+    mutatedRecipe,
+    chronicler.executionLog,
+    null // WorldSimulator class — not needed, shadow eval is built-in
+  );
+
+  // Render diff with Onion Skinning
+  setMode(MODES.DIRECTORS_CUT);
+  const diffContainer = document.getElementById('retro-diff-content');
+  if (diffContainer) {
+    continuity.renderDiff(diff, diffContainer);
+  }
+
+  // Speak the summary
+  if (voice.available) {
+    const fixedCount = diff.filter(d => d.hypotheticalStatus === 'fixed').length;
+    if (fixedCount > 0) {
+      voice.speak(`The Director's Note would have fixed ${fixedCount} divergence${fixedCount > 1 ? 's' : ''}. Review the Shadow Simulation to confirm.`);
+    }
+  }
+
+  // Store pending mutation
+  window._pendingMutation = { mutatedRecipe, diff };
+
+  showToast('Director\'s Note processed — review the Retroactive Diff', 'info');
+}
+
+// ══════════════════════════════════════════════════════════════
+// FSM VIEW MODE TRANSITIONS
+// ══════════════════════════════════════════════════════════════
+
+function setMode(mode) {
+  const body = document.body;
+  
+  // Remove all mode classes
+  Object.values(MODES).forEach(m => body.classList.remove(m));
+  body.classList.add(mode);
+  currentMode = mode;
+
+  // Hide all stage overlays
+  document.querySelectorAll('.stage-overlay').forEach(el => el.classList.remove('active'));
+
+  switch (mode) {
+    case MODES.STUDIO:
+      // Standard 3-panel layout
+      break;
+    case MODES.THEATER:
+      document.getElementById('trailer-overlay')?.classList.add('active');
+      break;
+    case MODES.CONTROL_ROOM:
+      document.getElementById('scrubber-overlay')?.classList.add('active');
+      break;
+    case MODES.DIRECTORS_CUT:
+      document.getElementById('retrodiff-overlay')?.classList.add('active');
+      break;
+  }
+
+  // Critical: Resize Cytoscape after layout shift (Trap #2 spatial distortion fix)
+  setTimeout(() => {
+    renderer?.cy?.resize();
+    renderer?.cy?.fit(undefined, 40);
+  }, 350);
+}
+
+function updateStage(stage) {
+  currentStage = stage;
+  
+  const labels = {
+    1: 'Stage 1 — The Scenarist',
+    2: 'Stage 2 — The Forecaster',
+    3: 'Stage 3 — The Chronicler',
+    4: 'Stage 4 — The Interrogator',
+    5: 'Stage 5 — The Continuity Editor',
+  };
+
+  const labelEl = document.getElementById('stage-label');
+  if (labelEl) labelEl.textContent = labels[stage] || '';
+
+  document.querySelectorAll('.stage-pip').forEach(pip => {
+    const s = parseInt(pip.dataset.stage);
+    pip.classList.remove('active', 'complete');
+    if (s < stage) pip.classList.add('complete');
+    if (s === stage) pip.classList.add('active');
+  });
+}
+
+// ══════════════════════════════════════════════════════════════
+// JSON INSPECTOR
+// ══════════════════════════════════════════════════════════════
+
+function updateInspector(data) {
+  const el = document.getElementById('json-output');
+  if (!el) return;
+
+  if (!data) {
+    el.innerHTML = '<span style="color: var(--text-muted); font-style: italic;">Parse a narrative to see the Semantic Recipe…</span>';
+    return;
+  }
+
+  el.innerHTML = syntaxHighlightJSON(JSON.stringify(data, null, 2));
+}
+
+function highlightInInspector(nodeId) {
+  const el = document.getElementById('json-output');
+  if (!el) return;
+  
+  // Find and scroll to the node ID in the JSON
+  const idPattern = `"${nodeId}"`;
+  const content = el.textContent;
+  const idx = content.indexOf(idPattern);
+  if (idx !== -1) {
+    // Simple scroll approximation
+    const lineHeight = 19.2; // Approximate line height in px
+    const lines = content.substring(0, idx).split('\n').length;
+    el.scrollTop = (lines - 5) * lineHeight;
+  }
+}
+
+function syntaxHighlightJSON(json) {
+  return json.replace(
+    /("(?:\\u[\da-fA-F]{4}|\\[^u]|[^\\"])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
+    (match) => {
+      let cls = 'json-number';
+      if (/^"/.test(match)) {
+        if (/:$/.test(match)) {
+          cls = 'json-key';
+          match = match.replace(/:$/, '') + ':';
+        } else {
+          cls = 'json-string';
+        }
+      } else if (/true|false/.test(match)) {
+        cls = 'json-boolean';
+      } else if (/null/.test(match)) {
+        cls = 'json-null';
+      }
+      return `<span class="${cls}">${match}</span>`;
+    }
+  );
+}
+
+// ══════════════════════════════════════════════════════════════
+// EVENT BINDINGS
+// ══════════════════════════════════════════════════════════════
+
+function setupTopBarEvents() {
+  // Settings toggle
+  document.getElementById('btn-settings')?.addEventListener('click', () => {
+    const panel = document.getElementById('settings-panel');
+    panel?.classList.toggle('open');
+  });
+
+  // New narrative
+  document.getElementById('btn-new')?.addEventListener('click', () => {
+    if (confirm('Start a new narrative? Current work will be lost.')) {
+      resetAll();
+    }
+  });
+
+  // Live parse toggle
+  document.getElementById('toggle-live-parse')?.addEventListener('click', (e) => {
+    e.target.classList.toggle('active');
+  });
+
+  // Animate toggle
+  document.getElementById('toggle-animate')?.addEventListener('click', (e) => {
+    e.target.classList.toggle('active');
+  });
+}
+
+function setupCanvasEvents() {
+  // Preview button (Stage 2)
+  document.getElementById('btn-preview')?.addEventListener('click', startPreview);
+
+  // Fit to view
+  document.getElementById('btn-fit')?.addEventListener('click', () => renderer?.fit());
+
+  // Accept trailer → Execute (Stage 3)
+  document.getElementById('btn-accept-trailer')?.addEventListener('click', () => {
+    voice.silence();
+    startExecution();
+  });
+
+  // Revise trailer → Back to Studio
+  document.getElementById('btn-revise-trailer')?.addEventListener('click', () => {
+    voice.silence();
+    setMode(MODES.STUDIO);
+    updateStage(1);
+  });
+
+  // Back to DAG from scrubber
+  document.getElementById('btn-back-to-dag')?.addEventListener('click', () => {
+    setMode(MODES.STUDIO);
+    updateStage(1);
+    // Clean up Chaos Deck
+    document.getElementById('chaos-deck')?.remove();
+  });
+
+  // Replay scrubber
+  document.getElementById('btn-replay')?.addEventListener('click', () => {
+    scrubber.reset();
+    scrubber.play();
+  });
+
+  // Accept mutation (Stage 5)
+  document.getElementById('btn-accept-mutation')?.addEventListener('click', () => {
+    if (window._pendingMutation) {
+      currentRecipe = window._pendingMutation.mutatedRecipe;
+      ledger.snapshot(currentRecipe, 'Director\'s Note applied');
+      renderer.render(currentRecipe);
+      updateInspector(currentRecipe);
+      window._pendingMutation = null;
+    }
+    setMode(MODES.STUDIO);
+    updateStage(1);
+    showToast('DAG mutation accepted', 'success');
+  });
+
+  // Undo mutation (Stage 5)
+  document.getElementById('btn-undo-mutation')?.addEventListener('click', () => {
+    window._pendingMutation = null;
+    setMode(MODES.CONTROL_ROOM);
+    updateStage(3);
+    showToast('Mutation undone', 'info');
+  });
+}
+
+function setupInspectorEvents() {
+  // Download .recipe
+  document.getElementById('btn-download')?.addEventListener('click', () => {
+    if (!currentRecipe) return showToast('No recipe to download', 'warning');
+    const json = JSON.stringify(currentRecipe, null, 2);
+    downloadFile(json, 'storyboard.recipe');
+    showToast('Downloaded storyboard.recipe', 'success');
+  });
+
+  // Copy JSON
+  document.getElementById('btn-copy-json')?.addEventListener('click', () => {
+    if (!currentRecipe) return showToast('No recipe to copy', 'warning');
+    copyToClipboard(JSON.stringify(currentRecipe, null, 2));
+  });
+
+  // Export PNG
+  document.getElementById('btn-export-png')?.addEventListener('click', () => {
+    if (!renderer?.cy) return showToast('No DAG to export', 'warning');
+    const blob = renderer.exportPNG();
+    if (blob) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'storyboard.png';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Exported as PNG', 'success');
+    }
+  });
+}
+
+function setupDragAndDrop() {
+  const dropZone = document.getElementById('drop-zone');
+  const canvas = document.getElementById('panel-canvas');
+
+  canvas?.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropZone?.classList.add('active');
+  });
+
+  canvas?.addEventListener('dragleave', () => {
+    dropZone?.classList.remove('active');
+  });
+
+  canvas?.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropZone?.classList.remove('active');
+
+    const file = e.dataTransfer?.files?.[0];
+    if (file && (file.name.endsWith('.recipe') || file.name.endsWith('.json'))) {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        try {
+          const recipe = JSON.parse(ev.target.result);
+          currentRecipe = recipe;
+          originalRecipe = deepClone(recipe);
+          renderer.render(recipe);
+          updateInspector(recipe);
+          ledger.snapshot(recipe, 'Loaded from file');
+
+          // Reverse-engineer narrative from script nodes
+          const narrative = recipe.script_nodes
+            .filter(n => !n.is_assumption)
+            .map(n => n.origin_quote || n.action)
+            .join('. ');
+          editor.setText(narrative);
+
+          document.getElementById('btn-preview').disabled = false;
+          showToast(`Loaded: ${file.name}`, 'success');
+        } catch (err) {
+          showToast('Invalid recipe file', 'error');
+        }
+      };
+      reader.readAsText(file);
+    } else {
+      showToast('Please drop a .recipe or .json file', 'warning');
+    }
+  });
+}
+
+// ══════════════════════════════════════════════════════════════
+// DEMO NARRATIVE
+// ══════════════════════════════════════════════════════════════
+
+function loadDemoNarrative() {
+  const demo = `Monitor my inbox, protect my sleep, wake me up only for my boss, order coffee otherwise.`;
+  editor.setText(demo);
+  // Trigger initial parse
+  setTimeout(() => requestParse(demo), 500);
+}
+
+function resetAll() {
+  currentRecipe = null;
+  originalRecipe = null;
+  editor.setText('');
+  editor.clearHighlights();
+  editor.setIdle();
+  renderer?.cy?.elements().remove();
+  updateInspector(null);
+  setMode(MODES.STUDIO);
+  updateStage(1);
+  world.reset();
+  ledger.clearEvents();
+  document.getElementById('btn-preview').disabled = true;
+  document.getElementById('chaos-deck')?.remove();
+  showToast('Reset complete', 'info');
+}
