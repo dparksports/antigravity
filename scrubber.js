@@ -52,6 +52,8 @@ export class DualTrackScrubber {
                           actual.execution_status === 'deferred' ? 'deferred' :
                           actual.execution_status === 'queued' ? 'queued' :
                           'divergent';
+        } else if (actual.execution_status === 'bypassed') {
+          connectorType = 'bypassed';
         } else {
           connectorType = 'match';
         }
@@ -111,6 +113,15 @@ export class DualTrackScrubber {
           status: row.actual.execution_status,
         });
         trackB.appendChild(nodeB);
+      } else if (row.actual && !row.actual.divergence_flag && row.actual.execution_status === 'bypassed') {
+        // Bypassed branch — show with reduced opacity
+        const nodeB = this._createTrackNode(row.actual.action_taken, {
+          index: i,
+          side: 'chronicler',
+          data: row.actual,
+          status: 'bypassed',
+        });
+        trackB.appendChild(nodeB);
       } else {
         // SPACER NODE — execution hasn't reached this step yet
         const spacer = this._createSpacerNode(i);
@@ -139,10 +150,15 @@ export class DualTrackScrubber {
     if (options.status === 'executed') node.classList.add('matched');
     if (options.status === 'deferred') node.classList.add('deferred');
     if (options.status === 'queued') node.classList.add('queued');
+    if (options.status === 'bypassed') {
+      node.style.opacity = '0.5';
+      node.style.borderStyle = 'dashed';
+    }
     if (options.isAssumption) node.style.borderLeftColor = 'var(--assumption-glow)';
 
     // Status icon
     const icon = options.status === 'executed' ? '✓' :
+                 options.status === 'bypassed' ? '⤸' :
                  options.status === 'skipped' ? '✕' :
                  options.status === 'deferred' ? '⏸' :
                  options.status === 'queued' ? '⏳' :
@@ -224,6 +240,9 @@ export class DualTrackScrubber {
         connector.appendChild(btn);
         break;
       }
+      case 'bypassed':
+        connector.innerHTML = '<span class="connector-icon" style="color: var(--text-muted); opacity: 0.5;">⤸</span>';
+        break;
       default:
         connector.innerHTML = '<span class="connector-icon">·</span>';
     }

@@ -162,7 +162,7 @@ async function initModules() {
   interrogator.onDirectorsNote = handleDirectorsNote;
 
   // Continuity Editor
-  continuity = new ContinuityEditor(worldSim);
+  continuity = new ContinuityEditor(world);
 
   // Web Worker
   worker = new Worker('ai-orchestrator-worker.js');
@@ -458,7 +458,7 @@ function startPreview() {
   updateStage(2);
 
   const timeline = Forecaster.simulateTimeline(currentRecipe);
-  const conflicts = Forecaster.detectConflicts(currentRecipe);
+  const conflicts = Forecaster.detectConflicts(currentRecipe, world);
   const trailerParts = Forecaster.generateTrailerScript(currentRecipe, conflicts);
 
   const trailerText = document.getElementById('trailer-text');

@@ -152,9 +152,9 @@ export class WorldSimulator {
    */
   evaluateAction(action, ingredients = []) {
     const result = this.evaluateActionAgainstState(action, this.state, ingredients);
-    // Deduct cost only on successful execution
+    // Deduct cost only on successful execution — use mutate() to trigger events
     if (result.canExecute && result.cost) {
-      this.state.bank_balance -= result.cost;
+      this.mutate('bank_balance', this.state.bank_balance - result.cost, 'execution_cost');
     }
     return result;
   }

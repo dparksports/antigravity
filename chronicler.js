@@ -50,6 +50,7 @@ export class Chronicler {
 
     // Get topological execution order
     const order = topologicalSort(nodes, edges);
+    let lastIfConditionMet = true; // Track if/else state for branch pruning
 
     for (const nodeId of order) {
       // Check if execution was cancelled
@@ -64,20 +65,27 @@ export class Chronicler {
       const node = nodes.find(n => n.id === nodeId);
       if (!node) continue;
 
-      // ── BRANCH PRUNING (Patch #2) ──
+      // ── BRANCH PRUNING (Patch #2, v1.0 fix) ──
       // Evaluate conditional branches BEFORE the heartbeat.
-      // If a node has an if/else condition that isn't met, gracefully bypass it.
-      // This prevents both sides of an if/else from executing sequentially.
+      // Uses lastIfConditionMet to correctly pair if/else branches.
       if (node.condition) {
-        const conditionMet = this.world.evaluateCondition(node.condition);
+        let shouldExecute = true;
 
-        if ((node.condition.type === 'if' && !conditionMet) ||
-            (node.condition.type === 'else' && conditionMet)) {
+        if (node.condition.type === 'if') {
+          const conditionMet = this.world.evaluateCondition(node.condition);
+          lastIfConditionMet = conditionMet; // Save for subsequent 'else'
+          shouldExecute = conditionMet;
+        } else if (node.condition.type === 'else') {
+          // 'else' ONLY executes if the preceding 'if' failed
+          shouldExecute = !lastIfConditionMet;
+        }
+
+        if (!shouldExecute) {
           // Branch not taken — log as bypassed (NOT a divergence)
           this._executionLog.push({
             id: uuid(),
             step_index: this._stepIndex,
-            action_taken: `BYPASSED: Condition "${node.condition.condition || node.condition.type}" not met`,
+            action_taken: `BYPASSED: ${node.condition.type} branch not taken`,
             planned_action: node.action,
             matched_step_id: node.id,
             divergence_flag: false,
