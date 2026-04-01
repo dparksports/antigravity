@@ -77,7 +77,15 @@ self.onmessage = async function(e) {
     try {
       self.postMessage({ type: 'hud', text: '> Processing Director\'s Note…' });
 
-      const mutated = mutateDag(recipe, divergenceLog, directorsNote);
+      let mutated;
+
+      if (_engineMode === 'local_llm' && _localLLMEndpoint) {
+        // v1.2: AI-powered mutation via local LLM
+        self.postMessage({ type: 'hud', text: `> Sending mutation to ${_localLLMModel}…` });
+        mutated = await mutateViaLocalLLM(recipe, divergenceLog, directorsNote);
+      } else {
+        mutated = mutateDag(recipe, divergenceLog, directorsNote);
+      }
 
       self.postMessage({ type: 'hud', text: '> DAG mutated. UUIDs preserved.' });
       self.postMessage({ type: 'mutation_result', recipe: mutated });
@@ -151,6 +159,84 @@ Return ONLY valid JSON. No markdown, no explanation.`;
   } catch (fetchErr) {
     self.postMessage({ type: 'hud', text: `> Connection failed: ${fetchErr.message}. Falling back.` });
     return parseNarrative(text);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// v1.2 P1: LOCAL LLM DAG MUTATION
+// ══════════════════════════════════════════════════════════════
+
+async function mutateViaLocalLLM(recipe, divergenceLog, directorsNote) {
+  const systemPrompt = `You are a DAG Mutation Engine. You will receive:
+1. A JSON Semantic Recipe (the current DAG)
+2. A divergence log (what went wrong during execution)
+3. A Director's Note (the human's fix instruction)
+
+Your job: Apply the Director's Note to the recipe JSON. Return the COMPLETE modified recipe JSON.
+
+CRITICAL RULES:
+- PRESERVE ALL EXISTING node "id" and ingredient "id" fields EXACTLY. Do NOT change any UUIDs.
+- You may modify action text, add new nodes (with new UUIDs), add ingredients, or modify conditions.
+- You may NOT delete nodes that are marked as plot_anchor: true.
+- Return ONLY valid JSON. No markdown, no explanation.`;
+
+  const userMsg = `RECIPE:
+${JSON.stringify(recipe, null, 2)}
+
+DIVERGENCE LOG:
+${JSON.stringify(divergenceLog, null, 2)}
+
+DIRECTOR'S NOTE:
+"${directorsNote}"
+
+Apply the Director's Note and return the complete mutated recipe JSON.`;
+
+  try {
+    const resp = await fetch(`${_localLLMEndpoint}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: _localLLMModel,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userMsg },
+        ],
+        temperature: 0.1,
+        max_tokens: 8192,
+      }),
+    });
+
+    if (!resp.ok) {
+      self.postMessage({ type: 'hud', text: `> LLM mutation error: HTTP ${resp.status}. Falling back.` });
+      return mutateDag(recipe, divergenceLog, directorsNote);
+    }
+
+    const data = await resp.json();
+    const content = data.choices?.[0]?.message?.content || '';
+    const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/) || [null, content];
+
+    try {
+      const mutated = JSON.parse(jsonMatch[1].trim());
+
+      // Verify UUID preservation
+      const originalIds = new Set(recipe.script_nodes.map(n => n.id));
+      const mutatedIds = new Set((mutated.script_nodes || []).map(n => n.id));
+      const preserved = [...originalIds].filter(id => mutatedIds.has(id)).length;
+
+      if (preserved < originalIds.size * 0.5) {
+        self.postMessage({ type: 'hud', text: `> LLM destroyed too many UUIDs (${preserved}/${originalIds.size}). Falling back.` });
+        return mutateDag(recipe, divergenceLog, directorsNote);
+      }
+
+      self.postMessage({ type: 'hud', text: `> ${_localLLMModel} mutation successful (${preserved}/${originalIds.size} UUIDs preserved).` });
+      return mutated;
+    } catch (parseErr) {
+      self.postMessage({ type: 'hud', text: `> LLM returned invalid JSON. Falling back.` });
+      return mutateDag(recipe, divergenceLog, directorsNote);
+    }
+  } catch (fetchErr) {
+    self.postMessage({ type: 'hud', text: `> Mutation connection failed. Falling back.` });
+    return mutateDag(recipe, divergenceLog, directorsNote);
   }
 }
 

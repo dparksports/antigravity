@@ -79,8 +79,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Engine Bay boot sequence
   setupEngineBay();
 
-  // Load demo narrative
-  loadDemoNarrative();
+  // Restore previous session from DurableCache, or load demo
+  if (ledger.snapshotCount > 0) {
+    const lastSession = ledger.getSnapshot(ledger.currentIndex);
+    if (lastSession && lastSession.recipe) {
+      currentRecipe = lastSession.recipe;
+      renderer.render(currentRecipe);
+      updateInspector(currentRecipe);
+      editor.setText(rebuildNarrativeText(currentRecipe));
+      document.getElementById('btn-preview').disabled = false;
+      updateUndoRedoButtons();
+      updateHUD('> Previous session restored from DurableCache.');
+    } else {
+      loadDemoNarrative();
+    }
+  } else {
+    loadDemoNarrative();
+  }
 
   // Setup event listeners
   setupTopBarEvents();
@@ -967,6 +982,7 @@ function performUndo() {
   currentRecipe = recipe;
   renderer.render(recipe);
   updateInspector(recipe);
+  editor.setText(rebuildNarrativeText(recipe));
   updateUndoRedoButtons();
   showToast('Undone', 'info');
 }
@@ -977,8 +993,17 @@ function performRedo() {
   currentRecipe = recipe;
   renderer.render(recipe);
   updateInspector(recipe);
+  editor.setText(rebuildNarrativeText(recipe));
   updateUndoRedoButtons();
   showToast('Redone', 'info');
+}
+
+/** Rebuild narrative text from recipe nodes for editor sync */
+function rebuildNarrativeText(recipe) {
+  return recipe.script_nodes
+    .filter(n => !n.is_assumption)
+    .map(n => n.origin_quote || n.action)
+    .join('. ');
 }
 
 function updateUndoRedoButtons() {
