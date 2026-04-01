@@ -182,31 +182,48 @@ export class DualTrackScrubber {
     connector.className = `connector-line ${row.connectorType}`;
     connector.dataset.index = index;
 
-    // Visual indicators per type
+    // Visual indicators per type — use glowing hitbox buttons for clickable divergences
     switch (row.connectorType) {
       case 'match':
         connector.innerHTML = '<span class="connector-icon">═</span>';
         break;
       case 'divergent':
-      case 'skipped':
-        connector.innerHTML = '<span class="connector-icon">✕</span>';
-        connector.title = row.actual?.causal_defense || 'Divergence detected';
-        connector.addEventListener('click', () => {
+      case 'skipped': {
+        const btn = document.createElement('button');
+        btn.className = 'divergence-hitbox-btn';
+        btn.textContent = '✕';
+        btn.title = row.actual?.causal_defense || 'Divergence detected — click to interrogate';
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
           this.onDivergenceClick(row.planned, row.actual);
         });
+        connector.appendChild(btn);
         break;
-      case 'deferred':
-        connector.innerHTML = '<span class="connector-icon">⏸</span>';
-        connector.addEventListener('click', () => {
+      }
+      case 'deferred': {
+        const btn = document.createElement('button');
+        btn.className = 'divergence-hitbox-btn deferred-btn';
+        btn.textContent = '⏸';
+        btn.title = row.actual?.causal_defense || 'Deferred — click to interrogate';
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
           this.onDivergenceClick(row.planned, row.actual);
         });
+        connector.appendChild(btn);
         break;
-      case 'queued':
-        connector.innerHTML = '<span class="connector-icon">⏳</span>';
-        connector.addEventListener('click', () => {
+      }
+      case 'queued': {
+        const btn = document.createElement('button');
+        btn.className = 'divergence-hitbox-btn deferred-btn';
+        btn.textContent = '⏳';
+        btn.title = row.actual?.causal_defense || 'Queued — click to interrogate';
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
           this.onDivergenceClick(row.planned, row.actual);
         });
+        connector.appendChild(btn);
         break;
+      }
       default:
         connector.innerHTML = '<span class="connector-icon">·</span>';
     }

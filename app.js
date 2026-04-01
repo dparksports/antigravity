@@ -280,6 +280,41 @@ function handleWorkerMessage(e) {
     editor.setIdle();
     showToast(`Parse error: ${error}`, 'error');
   }
+
+  // ── Fix #2: Handle UUID-preserving DAG mutation results ──
+  else if (type === 'mutation_result') {
+    if (recipe) {
+      const mutatedRecipe = recipe;
+
+      // Generate Retroactive Diff using Shadow Simulation (Trap #3 fix)
+      const diff = continuity.generateRetroactiveDiff(
+        originalRecipe || currentRecipe,
+        mutatedRecipe,
+        chronicler.executionLog,
+        null
+      );
+
+      // Render diff with Onion Skinning
+      setMode(MODES.DIRECTORS_CUT);
+      updateStage(5);
+      const diffContainer = document.getElementById('retro-diff-content');
+      if (diffContainer) {
+        continuity.renderDiff(diff, diffContainer);
+      }
+
+      // Speak the summary
+      if (voice.available) {
+        const fixedCount = diff.filter(d => d.hypotheticalStatus === 'fixed').length;
+        if (fixedCount > 0) {
+          voice.speak(`The Director's Note would have fixed ${fixedCount} divergence${fixedCount > 1 ? 's' : ''}. Review the shadow simulation.`);
+        }
+      }
+
+      // Store pending mutation for accept/undo
+      window._pendingMutation = { mutatedRecipe, diff };
+      showToast('Director\'s Note processed — review the Retroactive Diff', 'info');
+    }
+  }
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -563,6 +598,11 @@ function renderChaosDeck() {
 
 function handleDivergenceClick(planned, actual) {
   updateStage(4);
+
+  // Pause the world simulator clock
+  chronicler.pause();
+
+  // Open the Interrogator modal
   interrogator.open(planned, actual);
 }
 
@@ -578,39 +618,16 @@ function handleScrubberNodeClick(data, side) {
 function handleDirectorsNote({ nodeId, note, planned, actual }) {
   if (!currentRecipe) return;
 
-  updateStage(5);
+  // Dispatch mutation to the Worker (Fix #2: UUID-preserving mutation)
+  // The worker's mutateDag function will preserve all existing UUIDs.
+  worker.postMessage({
+    type: 'mutate_dag',
+    recipe: currentRecipe,
+    divergenceLog: actual, // The telemetry event with matched_step_id
+    directorsNote: note,
+  });
 
-  // Process the note and mutate the DAG
-  const mutatedRecipe = continuity.processDirectorsNote(currentRecipe, note, nodeId);
-
-  // Generate Retroactive Diff using Shadow Simulation (Trap #3 fix)
-  // Passes execution log which contains world_state_before snapshots
-  const diff = continuity.generateRetroactiveDiff(
-    originalRecipe || currentRecipe,
-    mutatedRecipe,
-    chronicler.executionLog,
-    null // WorldSimulator class — not needed, shadow eval is built-in
-  );
-
-  // Render diff with Onion Skinning
-  setMode(MODES.DIRECTORS_CUT);
-  const diffContainer = document.getElementById('retro-diff-content');
-  if (diffContainer) {
-    continuity.renderDiff(diff, diffContainer);
-  }
-
-  // Speak the summary
-  if (voice.available) {
-    const fixedCount = diff.filter(d => d.hypotheticalStatus === 'fixed').length;
-    if (fixedCount > 0) {
-      voice.speak(`The Director's Note would have fixed ${fixedCount} divergence${fixedCount > 1 ? 's' : ''}. Review the Shadow Simulation to confirm.`);
-    }
-  }
-
-  // Store pending mutation
-  window._pendingMutation = { mutatedRecipe, diff };
-
-  showToast('Director\'s Note processed — review the Retroactive Diff', 'info');
+  showToast('Processing Director\'s Note…', 'info', 2000);
 }
 
 // ══════════════════════════════════════════════════════════════

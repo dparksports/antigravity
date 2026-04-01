@@ -1249,6 +1249,38 @@ body.mode-cut #panel-canvas {
   padding: 1px 0;
 }
 
+/* ── CodeMirror 6 integration (Fix #3) ── */
+#narrative-editor .cm-editor {
+  height: 100%;
+  background: transparent;
+}
+
+#narrative-editor .cm-editor .cm-scroller {
+  overflow-y: auto;
+  font-family: var(--font-body);
+}
+
+#narrative-editor .cm-editor .cm-content {
+  padding: 16px 20px;
+}
+
+#narrative-editor .cm-editor .cm-line {
+  padding: 0;
+}
+
+/* CM6 highlight marks use the same classes as textarea overlay */
+#narrative-editor .cm-editor .hl-active {
+  background: rgba(0, 229, 255, 0.25);
+  border-bottom: 2px solid var(--accent-primary);
+  border-radius: 2px;
+}
+
+#narrative-editor .cm-editor .hl-assumption {
+  background: rgba(255, 193, 7, 0.18);
+  border-bottom: 2px solid var(--assumption-glow);
+  border-radius: 2px;
+}
+
 /* ══════════════════════════════════════════════════════════════
    DIRECTOR'S HUD (Thinking Stream Overlay)
    ══════════════════════════════════════════════════════════════ */
@@ -1316,12 +1348,14 @@ body.mode-cut #panel-canvas {
   min-width: 200px;
 }
 
+/* ── UNYIELDING CONNECTOR COLUMN (Flexbox Void Trap Fix) ── */
 .track-connectors {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  width: 60px;
-  min-width: 60px;
+  width: 48px;
+  min-width: 48px;
+  flex-shrink: 0; /* CRITICAL: Never let flexbox squash this */
   align-items: center;
   padding-top: 32px; /* Offset for track label */
 }
@@ -1412,7 +1446,7 @@ body.mode-cut #panel-canvas {
   line-height: 1.4;
 }
 
-/* Connectors between Track A ↔ Track B */
+/* ── CONNECTOR LINE (visual line between tracks) ── */
 .connector-line {
   height: 64px;
   min-height: 64px;
@@ -1422,25 +1456,28 @@ body.mode-cut #panel-canvas {
   position: relative;
 }
 
+/* The visual line drawn behind the button */
 .connector-line::before {
   content: '';
   position: absolute;
-  top: 50%;
-  left: 0;
-  right: 0;
-  height: 2px;
-  transform: translateY(-50%);
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  opacity: 0.3;
+  background: var(--edge-color);
 }
 
 .connector-line.match::before {
   background: var(--success);
-  opacity: 0.4;
+  opacity: 0.5;
 }
 
 .connector-line.divergent::before,
 .connector-line.skipped::before {
   background: var(--conflict-red);
-  opacity: 0.6;
+  opacity: 0.7;
 }
 
 .connector-line.deferred::before {
@@ -1455,12 +1492,13 @@ body.mode-cut #panel-canvas {
 
 .connector-line.pending::before {
   background: var(--edge-color);
-  opacity: 0.2;
+  opacity: 0.15;
 }
 
+/* ── CONNECTOR ICON (small inline badge) ── */
 .connector-icon {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   background: var(--bg-surface);
   padding: 2px 6px;
   border-radius: 4px;
@@ -1468,20 +1506,43 @@ body.mode-cut #panel-canvas {
   color: var(--text-muted);
 }
 
-.connector-line.divergent .connector-icon,
-.connector-line.skipped .connector-icon {
+/* ── DIVERGENCE HITBOX BUTTON (The Glowing ✕) ── */
+.divergence-hitbox-btn {
+  position: relative;
+  z-index: 2;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background-color: var(--bg-surface);
+  border: 2px solid var(--conflict-red);
   color: var(--conflict-red);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: bold;
+  font-size: 0.85rem;
   cursor: pointer;
+  box-shadow: 0 0 10px rgba(244, 63, 94, 0.3);
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.connector-line.divergent .connector-icon:hover,
-.connector-line.skipped .connector-icon:hover {
-  background: rgba(239, 68, 68, 0.15);
+.divergence-hitbox-btn:hover {
+  background-color: var(--conflict-red);
+  color: var(--text-primary);
+  transform: scale(1.15);
+  box-shadow: 0 0 16px rgba(244, 63, 94, 0.8);
 }
 
-.connector-line.deferred .connector-icon {
+.divergence-hitbox-btn.deferred-btn {
+  border-color: var(--assumption-glow);
   color: var(--assumption-glow);
-  cursor: pointer;
+  box-shadow: 0 0 10px rgba(255, 193, 7, 0.3);
+}
+
+.divergence-hitbox-btn.deferred-btn:hover {
+  background-color: var(--assumption-glow);
+  color: var(--bg-primary);
+  box-shadow: 0 0 16px rgba(255, 193, 7, 0.8);
 }
 
 .connector-line.executing {

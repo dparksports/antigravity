@@ -19,25 +19,42 @@ function uuid() {
 // ══════════════════════════════════════════════════════════════
 
 self.onmessage = function(e) {
-  const { type, text, engine } = e.data;
+  const { type, text, engine, recipe, divergenceLog, directorsNote } = e.data;
 
   if (type === 'parse') {
     try {
       // Emit HUD thinking stream
       self.postMessage({ type: 'hud', text: '> Ingesting narrative…' });
 
-      const recipe = parseNarrative(text);
+      const result = parseNarrative(text);
 
-      if (!recipe) {
+      if (!result) {
         self.postMessage({ type: 'result', recipe: null });
         return;
       }
 
       // Trap #1 fix: Inject accurate startIndex/endIndex via indexOf
-      injectAbsoluteOffsets(recipe, text);
+      injectAbsoluteOffsets(result, text);
 
       self.postMessage({ type: 'hud', text: '> Recipe compiled. Sending to renderer…' });
-      self.postMessage({ type: 'result', recipe });
+      self.postMessage({ type: 'result', recipe: result });
+    } catch (err) {
+      self.postMessage({ type: 'error', error: err.message });
+    }
+  }
+
+  // ── Fix #2: UUID-PRESERVING DAG MUTATION ──
+  // The Continuity Editor sends the current recipe, the divergence log,
+  // and the Director's Note. We ONLY mutate specific nodes/ingredients.
+  // CRITICAL: All existing node UUIDs remain completely intact.
+  else if (type === 'mutate_dag') {
+    try {
+      self.postMessage({ type: 'hud', text: '> Processing Director\'s Note…' });
+
+      const mutated = mutateDag(recipe, divergenceLog, directorsNote);
+
+      self.postMessage({ type: 'hud', text: '> DAG mutated. UUIDs preserved.' });
+      self.postMessage({ type: 'mutation_result', recipe: mutated });
     } catch (err) {
       self.postMessage({ type: 'error', error: err.message });
     }
@@ -416,4 +433,128 @@ function buildDAGEdges(nodes) {
 
 function capitalize(str) {
   return str.charAt(0).toUpperCase() + str.slice(1);
+}
+
+// ══════════════════════════════════════════════════════════════
+// FIX #2: UUID-PRESERVING DAG MUTATION
+// The Continuity Editor's heuristic mutation engine.
+// CRITICAL: ALL existing node UUIDs remain intact.
+// Only modifies specific script_nodes or ingredients.
+// ══════════════════════════════════════════════════════════════
+
+function mutateDag(recipe, divergenceLog, directorsNote) {
+  // Deep clone to avoid side effects
+  const mutated = JSON.parse(JSON.stringify(recipe));
+  const note = directorsNote.toLowerCase();
+
+  // Find the node that diverged
+  let targetNode = null;
+  if (divergenceLog && divergenceLog.matched_step_id) {
+    targetNode = mutated.script_nodes.find(n => n.id === divergenceLog.matched_step_id);
+  }
+
+  // ── Strategy 1: Constraint relaxation ──
+  // "X doesn't violate Y", "X is fine", "allow X"
+  if (note.includes("doesn't violate") || note.includes('does not violate') ||
+      note.includes('is fine') || note.includes('is okay') || note.includes('allow')) {
+    mutated.ingredients.push({
+      id: uuid(),
+      type: 'constraint',
+      definition: `Director Override: ${directorsNote}`,
+    });
+
+    // If the note relaxes a specific motif constraint, annotate the target node
+    if (targetNode) {
+      if (!targetNode.directors_notes) targetNode.directors_notes = [];
+      targetNode.directors_notes.push({
+        id: uuid(),
+        text: directorsNote,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  }
+
+  // ── Strategy 2: Specification injection ──
+  // "leave it on the porch", "use X instead", "deliver to Y"
+  else if (note.includes('leave') || note.includes('instead') || note.includes('deliver') ||
+           note.includes('use ') || note.includes('set ') || note.includes('change ')) {
+    // Add as an ingredient constraint
+    mutated.ingredients.push({
+      id: uuid(),
+      type: 'constraint',
+      definition: `Specification: ${directorsNote}`,
+    });
+
+    // Modify the target node action if it exists
+    if (targetNode) {
+      targetNode.action = `${targetNode.action} [Override: ${directorsNote}]`;
+      targetNode.plot_anchor = true; // Lock this step
+      if (!targetNode.directors_notes) targetNode.directors_notes = [];
+      targetNode.directors_notes.push({
+        id: uuid(),
+        text: directorsNote,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  }
+
+  // ── Strategy 3: Step skip/add ──
+  // "skip X", "don't do X", "add a step for Y"
+  else if (note.includes('skip') || note.includes("don't do") || note.includes('remove')) {
+    if (targetNode) {
+      targetNode.action = `[SKIPPED by Director] ${targetNode.action}`;
+      targetNode.is_assumption = false;
+    }
+  }
+
+  // ── Strategy 4: Conditional modification ──
+  // "only if", "unless", "but only when"
+  else if (note.includes('only if') || note.includes('unless') || note.includes('but only')) {
+    if (targetNode) {
+      targetNode.action = `${targetNode.action} (${directorsNote})`;
+      targetNode.plot_anchor = true;
+      if (!targetNode.directors_notes) targetNode.directors_notes = [];
+      targetNode.directors_notes.push({
+        id: uuid(),
+        text: directorsNote,
+        timestamp: new Date().toISOString(),
+      });
+    }
+    mutated.ingredients.push({
+      id: uuid(),
+      type: 'constraint',
+      definition: `Conditional: ${directorsNote}`,
+    });
+  }
+
+  // ── Fallback: General constraint addition ──
+  else {
+    mutated.ingredients.push({
+      id: uuid(),
+      type: 'constraint',
+      definition: `Director's Note: ${directorsNote}`,
+    });
+    if (targetNode) {
+      if (!targetNode.directors_notes) targetNode.directors_notes = [];
+      targetNode.directors_notes.push({
+        id: uuid(),
+        text: directorsNote,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  }
+
+  // Bump metadata
+  if (!mutated.metadata) mutated.metadata = {};
+  if (!mutated.metadata.revision_history) mutated.metadata.revision_history = [];
+  mutated.metadata.revision_history.push({
+    id: uuid(),
+    type: 'directors_note',
+    note: directorsNote,
+    target_node_id: targetNode?.id || null,
+    divergence_type: divergenceLog?.execution_status || null,
+    timestamp: new Date().toISOString(),
+  });
+
+  return mutated;
 }

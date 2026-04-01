@@ -1,10 +1,56 @@
-// ── editor.js ── Narrative Editor (Textarea + Overlay) + Director's Mic ──
-// Uses the battle-tested textarea+overlay technique for Phase 1.
-// The textarea handles input natively (no caret bugs).
-// The overlay renders the same text with Thread Puller highlights.
-// CodeMirror 6 can be integrated in Phase 2 once the core is proven.
+// ── editor.js ── Narrative Editor (CodeMirror 6 + Textarea Fallback) ──
+// Attempts to load CM6 from esm.sh for rich editing.
+// Falls back to the proven textarea+overlay technique if CM6 fails.
+//
+// FIX #3 (CodeMirror Horizon):
+// Uses CM6's StateField + Decoration API for Thread Puller highlights.
+// Absolute offsets feed in via setHighlightsEffect.
+// tr.changes.mapPos() handles auto-shift when the user types above
+// a highlight — no manual DOM manipulation needed.
 
 import { debounce, showToast } from './utils.js';
+
+// ══════════════════════════════════════════════════════════════
+// CM6 DYNAMIC LOADER
+// ══════════════════════════════════════════════════════════════
+
+let CM6 = null; // Will hold { EditorState, EditorView, ... } if loaded
+
+async function loadCM6() {
+  try {
+    // Pin all packages to the SAME @codemirror/state instance using esm.sh's ?deps= 
+    // This prevents the "multiple instances" crash.
+    const stateVer = '@codemirror/state@6.4.1';
+    const deps = `?deps=${stateVer}`;
+
+    const [
+      { EditorState, StateField, StateEffect },
+      { EditorView, Decoration, keymap, placeholder: cmPlaceholder },
+      { defaultKeymap, history, historyKeymap },
+      { defaultHighlightStyle, syntaxHighlighting },
+    ] = await Promise.all([
+      import(`https://esm.sh/${stateVer}`),
+      import(`https://esm.sh/@codemirror/view@6.26.3${deps}`),
+      import(`https://esm.sh/@codemirror/commands@6.5.0${deps}`),
+      import(`https://esm.sh/@codemirror/language@6.10.1${deps}`),
+    ]);
+
+    CM6 = {
+      EditorState, StateField, StateEffect,
+      EditorView, Decoration, keymap, cmPlaceholder,
+      defaultKeymap, history, historyKeymap,
+      defaultHighlightStyle, syntaxHighlighting,
+    };
+    return true;
+  } catch (err) {
+    console.warn('CM6 load failed, using textarea fallback:', err);
+    return false;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// NARRATIVE EDITOR CLASS
+// ══════════════════════════════════════════════════════════════
 
 export class NarrativeEditor {
   constructor(containerEl, options = {}) {
@@ -17,30 +63,164 @@ export class NarrativeEditor {
 
     this.recognition = null;
     this.isRecording = false;
+
+    // CM6 instances (null if using fallback)
+    this._editorView = null;
+    this._highlightEffect = null;
+
+    // Textarea fallback instances
     this._textarea = null;
     this._overlay = null;
-    this._highlightRanges = []; // [{from, to, isAssumption}]
+    this._highlightRanges = [];
+
+    this._useCM6 = false;
   }
 
   async init() {
-    this._buildEditor();
+    // Try to load CM6
+    const cm6Loaded = await loadCM6();
+
+    if (cm6Loaded) {
+      try {
+        this._buildCM6Editor();
+        this._useCM6 = true;
+        console.log('CM6 editor initialized');
+      } catch (err) {
+        console.warn('CM6 init error, falling back:', err);
+        this._buildTextareaEditor();
+      }
+    } else {
+      this._buildTextareaEditor();
+    }
+
     this._initSpeechRecognition();
     if (this.micBtn) {
       this.micBtn.addEventListener('click', () => this.toggleMic());
     }
   }
 
-  _buildEditor() {
-    // Wrapper
+  // ══════════════════════════════════════════════════════════════
+  // CM6 EDITOR (Fix #3)
+  // ══════════════════════════════════════════════════════════════
+
+  _buildCM6Editor() {
+    const {
+      EditorState, StateField, StateEffect,
+      EditorView, Decoration, keymap, cmPlaceholder,
+      defaultKeymap, history, historyKeymap,
+      defaultHighlightStyle, syntaxHighlighting,
+    } = CM6;
+
+    // 1. Define the Effect to receive highlight offsets from the UI
+    this._highlightEffect = StateEffect.define();
+
+    // 2. Define visual decoration styles
+    const cyanHighlight = Decoration.mark({ class: 'hl-active' });
+    const goldHighlight = Decoration.mark({ class: 'hl-assumption' });
+
+    // 3. Create the StateField for semantic highlights
+    const highlightEffect = this._highlightEffect;
+    const semanticHighlightField = StateField.define({
+      create() {
+        return Decoration.none;
+      },
+      update(decorations, tr) {
+        // AUTO-SHIFT: mapPos adjusts offsets when user types above a highlight
+        decorations = decorations.map(tr.changes);
+
+        // Apply new highlights from the Web Worker
+        for (const e of tr.effects) {
+          if (e.is(highlightEffect)) {
+            if (e.value === null || e.value.length === 0) {
+              decorations = Decoration.none;
+            } else {
+              let decos = e.value.map(node => {
+                const mark = node.isAssumption ? goldHighlight : cyanHighlight;
+                return mark.range(node.from, node.to);
+              });
+              // CRITICAL TRAP: CM6 crashes on unsorted decorations!
+              decos.sort((a, b) => a.from - b.from);
+              decorations = Decoration.set(decos, true);
+            }
+          }
+        }
+        return decorations;
+      },
+      provide: f => EditorView.decorations.from(f),
+    });
+
+    // 4. Debounced parse callback
+    const debouncedParse = debounce((text) => {
+      this.onInput(text);
+    }, 800);
+
+    // 5. Create the EditorView
+    const self = this;
+    this._editorView = new EditorView({
+      state: EditorState.create({
+        doc: '',
+        extensions: [
+          semanticHighlightField,
+          history(),
+          keymap.of([...defaultKeymap, ...historyKeymap]),
+          cmPlaceholder('Dictate your intent here…'),
+          syntaxHighlighting(defaultHighlightStyle),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged) {
+              const text = update.state.doc.toString();
+              self._updateWordCount(text);
+              self._setStatus('thinking', 'Parsing…');
+              debouncedParse(text);
+            }
+          }),
+          // Theme overrides to match Antigravity design system
+          EditorView.theme({
+            '&': {
+              fontSize: '0.95rem',
+              fontFamily: 'var(--font-body)',
+              height: '100%',
+            },
+            '.cm-content': {
+              caretColor: 'var(--accent-primary)',
+              color: 'var(--text-primary)',
+              padding: '16px',
+              lineHeight: '1.7',
+            },
+            '.cm-cursor': {
+              borderLeftColor: 'var(--accent-primary)',
+            },
+            '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
+              background: 'rgba(0, 229, 255, 0.15) !important',
+            },
+            '.cm-gutters': {
+              display: 'none',
+            },
+            '.cm-activeLine': {
+              backgroundColor: 'rgba(255, 255, 255, 0.02)',
+            },
+            '.cm-placeholder': {
+              color: 'var(--text-muted)',
+              fontStyle: 'italic',
+            },
+          }),
+        ],
+      }),
+      parent: this.container,
+    });
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // TEXTAREA FALLBACK (Phase 1 proven implementation)
+  // ══════════════════════════════════════════════════════════════
+
+  _buildTextareaEditor() {
     const wrapper = document.createElement('div');
     wrapper.className = 'editor-wrapper';
 
-    // Highlight overlay (visible text + highlights, no interaction)
     this._overlay = document.createElement('div');
     this._overlay.className = 'editor-overlay';
     this._overlay.setAttribute('aria-hidden', 'true');
 
-    // Textarea (transparent text, receives all input)
     this._textarea = document.createElement('textarea');
     this._textarea.className = 'editor-textarea';
     this._textarea.placeholder = 'Dictate your intent here…';
@@ -51,12 +231,10 @@ export class NarrativeEditor {
     wrapper.appendChild(this._textarea);
     this.container.appendChild(wrapper);
 
-    // Debounced parse
     const debouncedParse = debounce((text) => {
       this.onInput(text);
     }, 800);
 
-    // Input handler
     this._textarea.addEventListener('input', () => {
       const text = this._textarea.value;
       this._updateWordCount(text);
@@ -65,13 +243,11 @@ export class NarrativeEditor {
       debouncedParse(text);
     });
 
-    // Keep overlay scroll in sync
     this._textarea.addEventListener('scroll', () => {
       this._overlay.scrollTop = this._textarea.scrollTop;
       this._overlay.scrollLeft = this._textarea.scrollLeft;
     });
 
-    // Plain-text paste
     this._textarea.addEventListener('paste', (e) => {
       e.preventDefault();
       const text = e.clipboardData.getData('text/plain');
@@ -85,24 +261,19 @@ export class NarrativeEditor {
     });
   }
 
-  // ── Overlay Sync (renders text with highlights) ──
-
   _syncOverlay() {
     if (!this._overlay) return;
     const text = this._textarea.value;
 
     if (this._highlightRanges.length === 0) {
       this._overlay.textContent = text;
-      // Trailing newline fix: textarea scrolls differently without trailing content
       if (text.endsWith('\n')) {
         this._overlay.textContent = text + ' ';
       }
       return;
     }
 
-    // Sort highlights by start position
     const sorted = [...this._highlightRanges].sort((a, b) => a.from - b.from);
-
     let html = '';
     let cursor = 0;
 
@@ -131,14 +302,24 @@ export class NarrativeEditor {
       .replace(/"/g, '&quot;');
   }
 
-  // ── Public API ──
+  // ══════════════════════════════════════════════════════════════
+  // PUBLIC API (works with both CM6 and textarea)
+  // ══════════════════════════════════════════════════════════════
 
   getText() {
+    if (this._useCM6 && this._editorView) {
+      return this._editorView.state.doc.toString();
+    }
     return this._textarea?.value || '';
   }
 
   setText(text) {
-    if (this._textarea) {
+    if (this._useCM6 && this._editorView) {
+      this._editorView.dispatch({
+        changes: { from: 0, to: this._editorView.state.doc.length, insert: text },
+      });
+      this._updateWordCount(text);
+    } else if (this._textarea) {
       this._textarea.value = text;
       this._highlightRanges = [];
       this._syncOverlay();
@@ -149,36 +330,48 @@ export class NarrativeEditor {
   /**
    * Thread Puller: Highlight a quote in the editor.
    * Uses indexOf on the CURRENT text (Trap #2 fix: async desync safety).
+   * CM6: dispatches setHighlightsEffect with absolute offsets.
+   * Textarea: updates overlay marks.
    */
   highlightRange(exactQuote, isAssumption = false) {
     this.clearHighlights();
-    if (!exactQuote || !this._textarea) return;
+    if (!exactQuote) return;
 
-    const text = this._textarea.value;
+    const text = this.getText();
     const lower = text.toLowerCase();
     const quoteLower = exactQuote.toLowerCase();
     const idx = lower.indexOf(quoteLower);
     if (idx === -1) return;
 
-    this._highlightRanges = [{
-      from: idx,
-      to: idx + exactQuote.length,
-      isAssumption
-    }];
-    this._syncOverlay();
+    const from = idx;
+    const to = idx + exactQuote.length;
 
-    // Scroll textarea to the highlight position
-    this._scrollToOffset(idx);
+    if (this._useCM6 && this._editorView && this._highlightEffect) {
+      // CM6 path: dispatch highlight via StateField
+      this._editorView.dispatch({
+        effects: this._highlightEffect.of([{ from, to, isAssumption }]),
+      });
+    } else {
+      // Textarea path: update overlay
+      this._highlightRanges = [{ from, to, isAssumption }];
+      this._syncOverlay();
+      this._scrollToOffset(from);
+    }
   }
 
   clearHighlights() {
-    this._highlightRanges = [];
-    this._syncOverlay();
+    if (this._useCM6 && this._editorView && this._highlightEffect) {
+      this._editorView.dispatch({
+        effects: this._highlightEffect.of(null),
+      });
+    } else {
+      this._highlightRanges = [];
+      this._syncOverlay();
+    }
   }
 
   _scrollToOffset(offset) {
     if (!this._textarea) return;
-    // Estimate line number from offset
     const text = this._textarea.value.substring(0, offset);
     const lines = text.split('\n').length;
     const lineHeight = parseFloat(getComputedStyle(this._textarea).lineHeight) || 25;
@@ -250,7 +443,6 @@ export class NarrativeEditor {
 
   startMic() {
     if (!this.recognition) return;
-    // Trap #4: Auto-duck companion voice when mic starts
     window.speechSynthesis?.cancel();
     try {
       this.recognition.start();
