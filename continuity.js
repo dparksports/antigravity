@@ -12,8 +12,14 @@
 import { uuid, deepClone, escapeHtml } from './utils.js';
 
 export class ContinuityEditor {
-  constructor() {
+  constructor(worldSimulator = null) {
     this._plotAnchors = new Set();
+    this._worldSimulator = worldSimulator;
+  }
+
+  /** Allow setting the world simulator after construction */
+  setWorldSimulator(ws) {
+    this._worldSimulator = ws;
   }
 
   /**
@@ -191,11 +197,19 @@ export class ContinuityEditor {
         const historicalWorldState = logEntry.world_state_before;
 
         // Run the MUTATED action against the HISTORICAL state
-        const shadowResult = this._shadowEvaluate(
-          mutated?.action || original.action,
-          historicalWorldState,
-          mutatedRecipe
-        );
+        // using the WorldSimulator's pure function (DRY: single physics source)
+        let shadowResult;
+        if (this._worldSimulator) {
+          const evalResult = this._worldSimulator.evaluateActionAgainstState(
+            mutated?.action || original.action,
+            historicalWorldState,
+            mutatedRecipe.ingredients
+          );
+          shadowResult = { wouldDiverge: !evalResult.canExecute, reason: evalResult.reason };
+        } else {
+          // Fallback: simple heuristic if no world simulator available
+          shadowResult = { wouldDiverge: false, reason: 'No simulator available for shadow eval' };
+        }
 
         if (logEntry.divergence_flag && !shadowResult.wouldDiverge) {
           // The mutation FIXES the divergence
@@ -224,57 +238,6 @@ export class ContinuityEditor {
     }
 
     return diff;
-  }
-
-  /**
-   * Shadow evaluation: run an action against a historical world state
-   * without mutating the real simulator.
-   */
-  _shadowEvaluate(action, historicalWorldState, recipe) {
-    const lower = action.toLowerCase();
-
-    // Budget check
-    if (lower.includes('order') || lower.includes('buy') || lower.includes('purchase')) {
-      const cost = lower.includes('coffee') ? 5 : 15;
-      if (historicalWorldState.bank_balance < cost) {
-        // Check if the Director's Note added a constraint override
-        const hasOverride = recipe.ingredients.some(i =>
-          i.definition.toLowerCase().includes('override') ||
-          i.definition.toLowerCase().includes("doesn't violate")
-        );
-        if (hasOverride) {
-          return { wouldDiverge: false, reason: 'Override active' };
-        }
-        return {
-          wouldDiverge: true,
-          reason: `Budget insufficient: $${historicalWorldState.bank_balance} < $${cost}`
-        };
-      }
-    }
-
-    // Internet check
-    if (lower.includes('send') || lower.includes('email') || lower.includes('fetch')) {
-      if (historicalWorldState.internet === 'offline') {
-        return { wouldDiverge: true, reason: 'Internet offline' };
-      }
-    }
-
-    // Sleep protection check
-    if (lower.includes('wake') || lower.includes('alarm') || lower.includes('alert')) {
-      if (historicalWorldState.sleep_status === 'sleeping' && historicalWorldState.notifications_muted) {
-        // Check if the Director's Note relaxed sleep protection for this action
-        const hasRelaxation = recipe.ingredients.some(i => {
-          const def = i.definition.toLowerCase();
-          return def.includes("doesn't violate") && def.includes('sleep');
-        });
-        if (hasRelaxation) {
-          return { wouldDiverge: false, reason: 'Sleep constraint relaxed by Director\'s Note' };
-        }
-        return { wouldDiverge: true, reason: 'Sleep protection active' };
-      }
-    }
-
-    return { wouldDiverge: false, reason: 'Action is feasible' };
   }
 
   /**

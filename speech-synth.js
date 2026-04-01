@@ -37,29 +37,33 @@ export class CompanionVoice {
       // Cancel any ongoing speech
       this.synth.cancel();
 
-      const utterance = new SpeechSynthesisUtterance(text);
-      if (this._voice) utterance.voice = this._voice;
-      utterance.rate = this._rate;
-      utterance.pitch = this._pitch;
+      // PATCH #3: Bind to class instance to prevent Chrome/Safari GC
+      // from deleting the utterance mid-sentence (notorious browser bug).
+      this._currentUtterance = new SpeechSynthesisUtterance(text);
+      if (this._voice) this._currentUtterance.voice = this._voice;
+      this._currentUtterance.rate = this._rate;
+      this._currentUtterance.pitch = this._pitch;
 
-      utterance.onstart = () => {
+      this._currentUtterance.onstart = () => {
         this.isSpeaking = true;
         this._onSpeakingChange?.(true);
       };
 
-      utterance.onend = () => {
+      this._currentUtterance.onend = () => {
         this.isSpeaking = false;
         this._onSpeakingChange?.(false);
+        this._currentUtterance = null; // Free memory safely after completion
         resolve();
       };
 
-      utterance.onerror = () => {
+      this._currentUtterance.onerror = () => {
         this.isSpeaking = false;
         this._onSpeakingChange?.(false);
+        this._currentUtterance = null;
         resolve();
       };
 
-      this.synth.speak(utterance);
+      this.synth.speak(this._currentUtterance);
     });
   }
 

@@ -64,6 +64,38 @@ export class Chronicler {
       const node = nodes.find(n => n.id === nodeId);
       if (!node) continue;
 
+      // ── BRANCH PRUNING (Patch #2) ──
+      // Evaluate conditional branches BEFORE the heartbeat.
+      // If a node has an if/else condition that isn't met, gracefully bypass it.
+      // This prevents both sides of an if/else from executing sequentially.
+      if (node.condition) {
+        const conditionMet = this.world.evaluateCondition(node.condition);
+
+        if ((node.condition.type === 'if' && !conditionMet) ||
+            (node.condition.type === 'else' && conditionMet)) {
+          // Branch not taken — log as bypassed (NOT a divergence)
+          this._executionLog.push({
+            id: uuid(),
+            step_index: this._stepIndex,
+            action_taken: `BYPASSED: Condition "${node.condition.condition || node.condition.type}" not met`,
+            planned_action: node.action,
+            matched_step_id: node.id,
+            divergence_flag: false,
+            execution_status: 'bypassed',
+            causal_defense: null,
+            world_state_before: structuredClone(this.world.getState()),
+            world_state_after: structuredClone(this.world.getState()),
+            timestamp: new Date().toISOString(),
+            origin_quote: node.origin_quote,
+            is_assumption: node.is_assumption,
+          });
+
+          this._onStepComplete?.(node, this._executionLog[this._executionLog.length - 1], this._stepIndex);
+          this._stepIndex++;
+          continue;
+        }
+      }
+
       // ── HEARTBEAT START ──
       // Signal UI to pulse this node on the canvas
       this._onStepStart?.(node, this._stepIndex);

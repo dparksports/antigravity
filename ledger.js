@@ -2,13 +2,14 @@
 // Uses localStorage as a simple Key-Value store for telemetry events
 // and DAG revision history. Enables Time-Travel (undo/redo) on mutations.
 
-import { uuid, deepClone } from './utils.js';
+import { uuid, deepClone, saveToStorage, loadFromStorage } from './utils.js';
 
 export class Ledger {
   constructor() {
-    this._events = [];       // Telemetry event log
-    this._snapshots = [];    // DAG state snapshots for time-travel
-    this._snapshotIndex = -1;
+    // PATCH #4: Load from localStorage to survive F5 refresh
+    this._events = loadFromStorage('telemetry_events') || [];
+    this._snapshots = loadFromStorage('dag_snapshots') || [];
+    this._snapshotIndex = this._snapshots.length > 0 ? this._snapshots.length - 1 : -1;
     this._maxSnapshots = 50;
   }
 
@@ -22,6 +23,7 @@ export class Ledger {
       logged_at: new Date().toISOString(),
     };
     this._events.push(entry);
+    saveToStorage('telemetry_events', this._events); // PERSIST
     return entry;
   }
 
@@ -38,6 +40,7 @@ export class Ledger {
   /** Clear all telemetry events. */
   clearEvents() {
     this._events = [];
+    saveToStorage('telemetry_events', this._events); // PERSIST
   }
 
   // ── Time-Travel (DAG Snapshots) ──
@@ -60,6 +63,7 @@ export class Ledger {
     }
     
     this._snapshotIndex = this._snapshots.length - 1;
+    saveToStorage('dag_snapshots', this._snapshots); // PERSIST
   }
 
   /** Undo: move back one snapshot. Returns the previous recipe or null. */

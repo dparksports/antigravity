@@ -29,7 +29,11 @@ export function simulateTimeline(recipe) {
 /**
  * Detect conflicts between script_nodes and the motif/ingredients.
  */
-export function detectConflicts(recipe) {
+/**
+ * Detect conflicts between script_nodes and the motif/ingredients.
+ * Accepts an optional WorldSimulator instance to use the canonical physics.
+ */
+export function detectConflicts(recipe, worldSimulator = null) {
   const conflicts = [];
   const motifLower = recipe.motif.toLowerCase();
   const budgetIngredients = recipe.ingredients.filter(i =>
@@ -58,8 +62,10 @@ export function detectConflicts(recipe) {
       }
     }
 
-    // Check budget constraints
-    const costEstimate = estimateActionCost(node);
+    // Check budget constraints — use WorldSimulator's pure function if available (DRY)
+    const costEstimate = worldSimulator
+      ? (worldSimulator.evaluateActionAgainstState(node.action, worldSimulator.getState(), recipe.ingredients).cost || 0)
+      : estimateActionCost(node);
     estimatedCost += costEstimate;
     
     for (const budget of budgetIngredients) {
@@ -107,6 +113,8 @@ export function detectConflicts(recipe) {
 
   return conflicts;
 }
+
+// ... (rest of forecaster unchanged)
 
 /**
  * Generate a conversational Simulation Trailer script.
@@ -260,6 +268,7 @@ function estimateStepDuration(node) {
   return 5; // Default
 }
 
+/** Fallback cost estimator (used when no WorldSimulator is available) */
 function estimateActionCost(node) {
   const action = node.action.toLowerCase();
   

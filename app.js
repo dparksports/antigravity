@@ -11,6 +11,7 @@ import { Chronicler } from './chronicler.js';
 import { DualTrackScrubber } from './scrubber.js';
 import { Interrogator } from './interrogator.js';
 import { ContinuityEditor } from './continuity.js';
+import { downloadLangGraphScript } from './export-langgraph.js';
 import * as Forecaster from './forecaster.js';
 import {
   showToast, downloadFile, copyToClipboard, deepClone, escapeHtml
@@ -161,7 +162,7 @@ async function initModules() {
   interrogator.onDirectorsNote = handleDirectorsNote;
 
   // Continuity Editor
-  continuity = new ContinuityEditor();
+  continuity = new ContinuityEditor(worldSim);
 
   // Web Worker
   worker = new Worker('ai-orchestrator-worker.js');
@@ -857,6 +858,13 @@ function setupInspectorEvents() {
       URL.revokeObjectURL(url);
       showToast('Exported as PNG', 'success');
     }
+  });
+
+  // Export to Python LangGraph (Patch #5)
+  document.getElementById('btn-export-py')?.addEventListener('click', () => {
+    if (!currentRecipe) return showToast('No recipe to export', 'warning');
+    downloadLangGraphScript(currentRecipe);
+    showToast('Exported as Python LangGraph script', 'success');
   });
 }
 

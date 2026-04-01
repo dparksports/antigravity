@@ -64,63 +64,135 @@ export class WorldSimulator {
   }
 
   /**
-   * Evaluate whether a step's action can succeed given current world state.
-   * Returns { canExecute, reason, suggestedDivergence }
+   * PURE FUNCTION: Evaluate whether an action can succeed against a given state snapshot.
+   * DOES NOT MUTATE STATE. This is the single source of truth for world physics.
+   * Used by: Chronicler (live), ContinuityEditor (shadow), Forecaster (preview).
    */
-  evaluateAction(action, ingredients = []) {
+  evaluateActionAgainstState(action, stateSnapshot, ingredients = []) {
     const lower = action.toLowerCase();
+    let cost = 0;
+
+    // Check for Director's Note overrides in ingredients
+    const hasOverride = ingredients.some(i => {
+      const def = (i.definition || '').toLowerCase();
+      return def.includes('override') || def.includes("doesn't violate") || def.includes('does not violate');
+    });
 
     // Budget check
     if (lower.includes('order') || lower.includes('buy') || lower.includes('purchase')) {
-      const cost = lower.includes('coffee') ? 5 : 15;
-      if (this.state.bank_balance < cost) {
+      cost = lower.includes('coffee') ? 5 :
+             lower.includes('food') || lower.includes('lunch') || lower.includes('dinner') ? 15 : 10;
+      if (stateSnapshot.bank_balance < cost) {
+        if (hasOverride) {
+          return { canExecute: true, reason: 'Budget override active via Director\'s Note', suggestedDivergence: null, cost };
+        }
         return {
           canExecute: false,
-          reason: `Insufficient budget: $${this.state.bank_balance} remaining, action costs ~$${cost}`,
-          suggestedDivergence: 'budget_exhausted'
+          reason: `Insufficient budget: $${stateSnapshot.bank_balance} remaining, action costs ~$${cost}`,
+          suggestedDivergence: 'budget_exhausted',
+          cost
         };
       }
-      // Deduct cost
-      this.state.bank_balance -= cost;
     }
 
     // Internet check
     if (lower.includes('send') || lower.includes('email') || lower.includes('fetch') || lower.includes('sync') || lower.includes('post')) {
-      if (this.state.internet === 'offline') {
+      if (stateSnapshot.internet === 'offline') {
         return {
           canExecute: false,
           reason: 'Internet is offline — cannot perform network action',
-          suggestedDivergence: 'network_failure'
+          suggestedDivergence: 'network_failure',
+          cost: 0
         };
       }
     }
 
     // Sleep protection check
     if (lower.includes('wake') || lower.includes('alarm') || lower.includes('ring') || lower.includes('alert')) {
-      if (this.state.sleep_status === 'sleeping' && this.state.notifications_muted) {
+      if (stateSnapshot.sleep_status === 'sleeping' && stateSnapshot.notifications_muted) {
+        // Check for sleep relaxation override
+        const hasSleepRelax = ingredients.some(i => {
+          const def = (i.definition || '').toLowerCase();
+          return (def.includes("doesn't violate") && def.includes('sleep')) || hasOverride;
+        });
+        if (hasSleepRelax) {
+          return { canExecute: true, reason: 'Sleep constraint relaxed by Director\'s Note', suggestedDivergence: null, cost: 0 };
+        }
         return {
           canExecute: false,
           reason: 'Sleep protection is active — notifications are muted',
-          suggestedDivergence: 'sleep_protection'
+          suggestedDivergence: 'sleep_protection',
+          cost: 0
         };
       }
     }
 
     // Check inbox for boss email
     if (lower.includes('boss') || lower.includes('manager') || lower.includes('priority')) {
-      const hasBossEmail = this.state.inbox.some(e => 
+      const inbox = stateSnapshot.inbox || [];
+      const hasBossEmail = inbox.some(e =>
         e.from.toLowerCase().includes('boss') || e.priority === 'urgent'
       );
       if (!hasBossEmail) {
         return {
-          canExecute: true, // Can still execute but no match found
+          canExecute: true,
           reason: 'No urgent/boss email found in inbox',
-          suggestedDivergence: null
+          suggestedDivergence: null,
+          cost: 0
         };
       }
     }
 
-    return { canExecute: true, reason: 'Action is feasible', suggestedDivergence: null };
+    return { canExecute: true, reason: 'Action is feasible', suggestedDivergence: null, cost };
+  }
+
+  /**
+   * STATEFUL wrapper: Evaluates AND mutates world state on success.
+   * Used ONLY by the Chronicler during live execution.
+   */
+  evaluateAction(action, ingredients = []) {
+    const result = this.evaluateActionAgainstState(action, this.state, ingredients);
+    // Deduct cost only on successful execution
+    if (result.canExecute && result.cost) {
+      this.state.bank_balance -= result.cost;
+    }
+    return result;
+  }
+
+  /**
+   * Evaluate a condition object against the current world state.
+   * Used by Chronicler for branch pruning (Patch #2).
+   */
+  evaluateCondition(condition) {
+    if (!condition || !condition.condition) return true;
+
+    const cond = condition.condition.toLowerCase();
+    const state = this.state;
+
+    // Check boss/priority email conditions
+    if (cond.includes('boss') || cond.includes('urgent') || cond.includes('priority')) {
+      return (state.inbox || []).some(e =>
+        e.from.toLowerCase().includes('boss') || e.priority === 'urgent'
+      );
+    }
+
+    // Check sleep conditions
+    if (cond.includes('sleep') || cond.includes('awake')) {
+      return cond.includes('not') ? state.sleep_status !== 'sleeping' : state.sleep_status === 'sleeping';
+    }
+
+    // Check internet conditions
+    if (cond.includes('online') || cond.includes('internet')) {
+      return state.internet === 'online';
+    }
+
+    // Check budget conditions
+    if (cond.includes('budget') || cond.includes('afford')) {
+      return state.bank_balance > 0;
+    }
+
+    // Default: condition met (optimistic)
+    return true;
   }
 
   /**
