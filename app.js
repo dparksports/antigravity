@@ -14,7 +14,8 @@ import { ContinuityEditor } from './continuity.js';
 import { downloadLangGraphScript } from './export-langgraph.js';
 import * as Forecaster from './forecaster.js';
 import {
-  showToast, downloadFile, copyToClipboard, deepClone, escapeHtml
+  showToast, downloadFile, copyToClipboard, deepClone, escapeHtml,
+  initDurableCache
 } from './utils.js';
 
 // ══════════════════════════════════════════════════════════════
@@ -22,10 +23,11 @@ import {
 // ══════════════════════════════════════════════════════════════
 
 const MODES = {
-  STUDIO: 'mode-studio',         // Stage 1: 3-panel layout
-  THEATER: 'mode-theater',       // Stage 2: Cinematic trailer overlay
-  CONTROL_ROOM: 'mode-control',  // Stage 3: Scrubber bottom drawer
-  DIRECTORS_CUT: 'mode-cut',     // Stage 5: Retroactive diff overlay
+  BOOTING: 'mode-booting',         // v1.2: DurableCache loading phase
+  STUDIO: 'mode-studio',           // Stage 1: 3-panel layout
+  THEATER: 'mode-theater',         // Stage 2: Cinematic trailer overlay
+  CONTROL_ROOM: 'mode-control',    // Stage 3: Scrubber bottom drawer
+  DIRECTORS_CUT: 'mode-cut',       // Stage 5: Retroactive diff overlay
 };
 
 // ══════════════════════════════════════════════════════════════
@@ -46,11 +48,36 @@ let worker;
 // ══════════════════════════════════════════════════════════════
 
 document.addEventListener('DOMContentLoaded', async () => {
+  // ── v1.2 BOOT PHASE: Load DurableCache before anything else ──
+  const bootOverlay = document.getElementById('boot-overlay');
+  const bootBar = document.getElementById('boot-progress-bar');
+  const bootStatus = document.getElementById('boot-status');
+
+  try {
+    bootStatus.textContent = 'Loading persistent state from IndexedDB…';
+    bootBar.style.width = '20%';
+    await initDurableCache();
+
+    bootStatus.textContent = 'Initializing modules…';
+    bootBar.style.width = '50%';
+    await initModules();
+
+    bootStatus.textContent = 'Wiring event handlers…';
+    bootBar.style.width = '80%';
+  } catch (e) {
+    console.error('Boot failed:', e);
+    bootStatus.textContent = 'Boot error — falling back to defaults';
+    await initModules();
+  }
+
+  // Boot complete — fade out overlay
+  bootBar.style.width = '100%';
+  bootStatus.textContent = 'Ready.';
+  await new Promise(r => setTimeout(r, 400)); // Let animation finish
+  bootOverlay.classList.remove('active');
+
   // Engine Bay boot sequence
   setupEngineBay();
-
-  // Initialize modules
-  await initModules();
 
   // Load demo narrative
   loadDemoNarrative();
@@ -210,6 +237,67 @@ function setupEngineBay() {
       showToast('API key saved. Using cloud engine.', 'success');
     }
     closeEngineBay();
+  });
+
+  // v1.2 P1: BYOM — Connect to Local LLM Daemon (Ollama, LM Studio, etc.)
+  document.getElementById('btn-boot-local-llm')?.addEventListener('click', () => {
+    const endpoint = document.getElementById('local-llm-endpoint')?.value?.trim();
+    const model = document.getElementById('local-llm-model')?.value?.trim();
+    if (!endpoint) return showToast('Please enter an endpoint URL', 'warning');
+
+    try {
+      localStorage.setItem('antigravity_local_llm_endpoint', endpoint);
+      localStorage.setItem('antigravity_local_llm_model', model || 'llama3');
+    } catch(e) {}
+
+    // Notify worker of BYOM configuration
+    worker?.postMessage({
+      type: 'set_engine',
+      engine: 'local_llm',
+      endpoint,
+      model: model || 'llama3',
+    });
+
+    showToast(`Connected to ${endpoint} (model: ${model || 'llama3'})`, 'success');
+    document.getElementById('setting-engine').textContent = `Local LLM (${model || 'llama3'})`;
+    closeEngineBay();
+  });
+
+  // v1.2 P1: Test connection to local LLM daemon
+  document.getElementById('btn-test-local-llm')?.addEventListener('click', async () => {
+    const endpoint = document.getElementById('local-llm-endpoint')?.value?.trim();
+    const model = document.getElementById('local-llm-model')?.value?.trim() || 'llama3';
+    const statusEl = document.getElementById('local-llm-status');
+    if (!endpoint) return showToast('Enter an endpoint first', 'warning');
+
+    statusEl.style.display = 'block';
+    statusEl.textContent = 'Testing connection…';
+    statusEl.style.color = 'var(--text-muted)';
+
+    try {
+      const resp = await fetch(`${endpoint}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: 'Say "ok"' }],
+          max_tokens: 5,
+        }),
+      });
+
+      if (resp.ok) {
+        const data = await resp.json();
+        const reply = data.choices?.[0]?.message?.content || 'Connected';
+        statusEl.textContent = `✓ Connected! Response: "${reply.substring(0, 30)}"`;
+        statusEl.style.color = '#22c55e';
+      } else {
+        statusEl.textContent = `✕ HTTP ${resp.status}: ${resp.statusText}`;
+        statusEl.style.color = '#ef4444';
+      }
+    } catch (e) {
+      statusEl.textContent = `✕ Connection failed: ${e.message}`;
+      statusEl.style.color = '#ef4444';
+    }
   });
 
   // Heuristic fallback

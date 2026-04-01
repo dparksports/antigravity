@@ -15,6 +15,9 @@
   <script src="https://unpkg.com/dagre@0.8.5/dist/dagre.min.js"></script>
   <script src="https://unpkg.com/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
 
+  <!-- localForage: IndexedDB Write-Behind Cache (v1.2 P0) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/localforage/1.10.0/localforage.min.js"></script>
+
   <!-- CodeMirror 6 loaded dynamically via esm.sh in editor.js -->
 </head>
 <body class="mode-studio">
@@ -152,6 +155,19 @@
 
 <!-- ══ MODALS ══ -->
 
+<!-- v1.2 BOOTING OVERLAY — DurableCache loading screen -->
+<div class="boot-overlay active" id="boot-overlay">
+  <div class="boot-content">
+    <div class="boot-logo">⧫</div>
+    <div class="boot-title">ANTIGRAVITY</div>
+    <div class="boot-subtitle">Storyboard Engine</div>
+    <div class="boot-progress">
+      <div class="boot-progress-bar" id="boot-progress-bar"></div>
+    </div>
+    <div class="boot-status" id="boot-status">Initializing DurableCache…</div>
+  </div>
+</div>
+
 <!-- WebLLM Engine Bay / Boot Sequence Modal -->
 <div class="modal-backdrop active" id="engine-bay-modal" style="z-index: 9999;">
   <div class="modal" style="position: relative; text-align: center; max-width: 500px;">
@@ -188,6 +204,26 @@
       <button class="btn btn-secondary" id="btn-boot-api" style="width: 100%; justify-content: center;">
         Boot Cloud API Engine
       </button>
+    </div>
+    
+    <div style="margin-bottom: 20px;">
+      <span style="font-size: 0.8rem; color: var(--text-muted); letter-spacing: 2px; text-transform: uppercase;">— OR —</span>
+    </div>
+
+    <div style="background: var(--bg-primary); border: 1px solid var(--edge-color); border-radius: 8px; padding: 20px;">
+      <p style="font-weight: 600; font-size: 0.9rem; margin-bottom: 8px;">Option 3: Connect to Local LLM Daemon</p>
+      <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 16px;">Use Ollama, LM Studio, or any OpenAI-compatible local server. No download needed.</p>
+      <input type="text" class="directors-note-input" id="local-llm-endpoint" placeholder="http://localhost:11434/v1" value="http://localhost:11434/v1" style="min-height: auto; padding: 10px 12px; font-size: 0.85rem; margin-bottom: 8px;">
+      <input type="text" class="directors-note-input" id="local-llm-model" placeholder="Model name (e.g., llama3, deepseek-coder)" value="llama3" style="min-height: auto; padding: 10px 12px; font-size: 0.85rem; margin-bottom: 10px;">
+      <div style="display: flex; gap: 8px;">
+        <button class="btn btn-secondary" id="btn-boot-local-llm" style="flex: 1; justify-content: center;">
+          🔌 Connect
+        </button>
+        <button class="btn btn-ghost" id="btn-test-local-llm" style="justify-content: center;">
+          Test
+        </button>
+      </div>
+      <div id="local-llm-status" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 8px; display: none;"></div>
     </div>
     
     <button class="btn btn-ghost" id="btn-boot-heuristic" style="margin-top: 16px; font-size: 0.75rem;">

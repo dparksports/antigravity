@@ -44,29 +44,130 @@ export function relativeTime(iso) {
   return `${h}h ago`;
 }
 
-// ── LocalStorage helpers ──
+// ── DurableCache: Write-Behind Storage (v1.2 P0) ──
+// Prevents the localStorage 5MB QuotaExceededError AND the Async Infection trap.
+// 1. BOOT PHASE: await cache.init() loads all keys from IndexedDB into sync RAM.
+// 2. RUNTIME: saveToStorage/loadFromStorage are synchronous (60fps UI).
+// 3. BACKGROUND: Debounced localforage.setItem() persists to disk without blocking.
+
 const STORAGE_PREFIX = 'antigravity_';
 
-export function saveToStorage(key, value) {
+// In-memory synchronous cache (hot path)
+const _ramCache = new Map();
+const _dirtyKeys = new Set();
+let _flushTimer = null;
+let _localForageReady = false;
+
+/**
+ * Boot the DurableCache. Must be called once during MODES.BOOTING.
+ * Loads all antigravity_* keys from IndexedDB into synchronous RAM.
+ */
+export async function initDurableCache() {
+  if (typeof localforage === 'undefined') {
+    // localForage not loaded — fall back to localStorage
+    console.warn('localForage not available, falling back to localStorage');
+    return;
+  }
+
   try {
-    localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(value));
+    await localforage.config({
+      name: 'antigravity',
+      storeName: 'engine_state',
+      description: 'Antigravity Storyboard Engine persistent state',
+    });
+
+    // Load all keys into RAM
+    const keys = await localforage.keys();
+    for (const key of keys) {
+      try {
+        const value = await localforage.getItem(key);
+        _ramCache.set(key, value);
+      } catch (e) {
+        console.warn(`DurableCache: Failed to load key "${key}"`, e);
+      }
+    }
+
+    _localForageReady = true;
+    console.log(`DurableCache: Loaded ${keys.length} keys from IndexedDB into RAM`);
   } catch (e) {
-    console.warn('Storage write failed:', e);
+    console.warn('DurableCache: IndexedDB init failed, using localStorage fallback', e);
+  }
+}
+
+export function saveToStorage(key, value) {
+  const prefixedKey = STORAGE_PREFIX + key;
+  // Always write to sync RAM (hot path — 0ms)
+  _ramCache.set(prefixedKey, value);
+
+  if (_localForageReady) {
+    // Mark dirty and schedule debounced flush to disk
+    _dirtyKeys.add(prefixedKey);
+    _scheduleDiskFlush();
+  } else {
+    // Fallback: direct localStorage (legacy behavior)
+    try {
+      localStorage.setItem(prefixedKey, JSON.stringify(value));
+    } catch (e) {
+      console.warn('Storage write failed:', e);
+    }
   }
 }
 
 export function loadFromStorage(key) {
+  const prefixedKey = STORAGE_PREFIX + key;
+
+  // Always read from sync RAM (hot path — 0ms)
+  if (_ramCache.has(prefixedKey)) {
+    return _ramCache.get(prefixedKey);
+  }
+
+  // Fallback: try localStorage for backwards-compat migration
   try {
-    const raw = localStorage.getItem(STORAGE_PREFIX + key);
-    return raw ? JSON.parse(raw) : null;
+    const raw = localStorage.getItem(prefixedKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      _ramCache.set(prefixedKey, parsed); // Promote to RAM
+      return parsed;
+    }
   } catch (e) {
     console.warn('Storage read failed:', e);
-    return null;
   }
+  return null;
 }
 
 export function removeFromStorage(key) {
-  localStorage.removeItem(STORAGE_PREFIX + key);
+  const prefixedKey = STORAGE_PREFIX + key;
+  _ramCache.delete(prefixedKey);
+  if (_localForageReady) {
+    localforage.removeItem(prefixedKey).catch(() => {});
+  }
+  try { localStorage.removeItem(prefixedKey); } catch (e) { /* noop */ }
+}
+
+// ── Background Disk Flush (debounced, fire-and-forget) ──
+
+function _scheduleDiskFlush() {
+  if (_flushTimer) return; // Already scheduled
+  _flushTimer = setTimeout(_flushToDisk, 500); // 500ms debounce
+}
+
+async function _flushToDisk() {
+  _flushTimer = null;
+  const keysToFlush = [..._dirtyKeys];
+  _dirtyKeys.clear();
+
+  for (const key of keysToFlush) {
+    try {
+      const value = _ramCache.get(key);
+      if (value === null || value === undefined) {
+        await localforage.removeItem(key);
+      } else {
+        await localforage.setItem(key, value);
+      }
+    } catch (e) {
+      console.warn(`DurableCache: Flush failed for "${key}"`, e);
+    }
+  }
 }
 
 // ── Color utilities ──

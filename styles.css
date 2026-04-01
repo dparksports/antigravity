@@ -1750,3 +1750,78 @@ body.mode-cut #panel-canvas {
     grid-column: 1;
   }
 }
+
+/* ── v1.2 BOOT OVERLAY ── */
+
+.boot-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  background: var(--bg-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.6s ease;
+}
+
+.boot-overlay.active {
+  opacity: 1;
+  pointer-events: all;
+}
+
+.boot-content {
+  text-align: center;
+}
+
+.boot-logo {
+  font-size: 4rem;
+  color: var(--accent-primary);
+  margin-bottom: 16px;
+  animation: boot-pulse 2s ease-in-out infinite;
+}
+
+@keyframes boot-pulse {
+  0%, 100% { opacity: 0.4; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1.05); }
+}
+
+.boot-title {
+  font-family: var(--font-main);
+  font-size: 1.8rem;
+  font-weight: 700;
+  letter-spacing: 6px;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+
+.boot-subtitle {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  letter-spacing: 2px;
+  margin-bottom: 32px;
+}
+
+.boot-progress {
+  width: 240px;
+  height: 3px;
+  background: var(--bg-elevated);
+  border-radius: 2px;
+  overflow: hidden;
+  margin: 0 auto 16px;
+}
+
+.boot-progress-bar {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--accent-primary), var(--accent-secondary, #a78bfa));
+  border-radius: 2px;
+  transition: width 0.3s ease;
+}
+
+.boot-status {
+  font-size: 0.75rem;
+  color: var(--text-dimmed);
+  letter-spacing: 1px;
+}

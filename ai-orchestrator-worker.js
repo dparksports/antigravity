@@ -15,18 +15,44 @@ function uuid() {
 }
 
 // ══════════════════════════════════════════════════════════════
+// v1.2 P1: BYOM ENGINE STATE
+// ══════════════════════════════════════════════════════════════
+
+let _engineMode = 'heuristic'; // 'heuristic' | 'local_llm'
+let _localLLMEndpoint = null;
+let _localLLMModel = 'llama3';
+
+// ══════════════════════════════════════════════════════════════
 // MESSAGE HANDLER
 // ══════════════════════════════════════════════════════════════
 
-self.onmessage = function(e) {
-  const { type, text, engine, recipe, divergenceLog, directorsNote } = e.data;
+self.onmessage = async function(e) {
+  const { type, text, engine, recipe, divergenceLog, directorsNote, endpoint, model } = e.data;
+
+  // v1.2 P1: Configure BYOM engine
+  if (type === 'set_engine') {
+    _engineMode = engine || 'heuristic';
+    _localLLMEndpoint = endpoint || null;
+    _localLLMModel = model || 'llama3';
+    self.postMessage({ type: 'hud', text: `> Engine set to: ${_engineMode}` });
+    return;
+  }
 
   if (type === 'parse') {
     try {
       // Emit HUD thinking stream
       self.postMessage({ type: 'hud', text: '> Ingesting narrative…' });
 
-      const result = parseNarrative(text);
+      let result;
+
+      if (_engineMode === 'local_llm' && _localLLMEndpoint) {
+        // v1.2 P1: Parse via local LLM daemon (Ollama, LM Studio, etc.)
+        self.postMessage({ type: 'hud', text: `> Sending to ${_localLLMModel}…` });
+        result = await parseViaLocalLLM(text);
+      } else {
+        // Default: heuristic parser
+        result = parseNarrative(text);
+      }
 
       if (!result) {
         self.postMessage({ type: 'result', recipe: null });
@@ -60,6 +86,73 @@ self.onmessage = function(e) {
     }
   }
 };
+
+// ══════════════════════════════════════════════════════════════
+// v1.2 P1: LOCAL LLM PARSING (OpenAI-compatible endpoint)
+// ══════════════════════════════════════════════════════════════
+
+async function parseViaLocalLLM(text) {
+  const systemPrompt = `You are a Semantic Recipe Compiler. Given a natural language directive, extract a JSON object with these fields:
+- motif: The overarching theme/constraint (string)
+- ingredients: Array of { id, type ("resource"|"constraint"|"preference"), definition }
+- script_nodes: Array of { id, action, origin_quote (exact substring from input), is_assumption (boolean), required_ingredients (string array), condition (null or { type: "if"|"else", condition: string }), plot_anchor (boolean) }
+- edges: Array of { source (node id), target (node id), label }
+
+Return ONLY valid JSON. No markdown, no explanation.`;
+
+  try {
+    const resp = await fetch(`${_localLLMEndpoint}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: _localLLMModel,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: text },
+        ],
+        temperature: 0.1,
+        max_tokens: 4096,
+      }),
+    });
+
+    if (!resp.ok) {
+      self.postMessage({ type: 'hud', text: `> LLM error: HTTP ${resp.status}. Falling back to heuristic.` });
+      return parseNarrative(text);
+    }
+
+    const data = await resp.json();
+    const content = data.choices?.[0]?.message?.content || '';
+
+    // Extract JSON (strip markdown fences if present)
+    const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/) || [null, content];
+    const jsonStr = jsonMatch[1].trim();
+
+    try {
+      const parsed = JSON.parse(jsonStr);
+
+      // Ensure all nodes have UUIDs
+      if (parsed.script_nodes) {
+        for (const node of parsed.script_nodes) {
+          if (!node.id) node.id = uuid();
+        }
+      }
+      if (parsed.ingredients) {
+        for (const ing of parsed.ingredients) {
+          if (!ing.id) ing.id = uuid();
+        }
+      }
+
+      self.postMessage({ type: 'hud', text: `> ${_localLLMModel} parsed successfully.` });
+      return parsed;
+    } catch (parseErr) {
+      self.postMessage({ type: 'hud', text: `> LLM returned invalid JSON. Falling back to heuristic.` });
+      return parseNarrative(text);
+    }
+  } catch (fetchErr) {
+    self.postMessage({ type: 'hud', text: `> Connection failed: ${fetchErr.message}. Falling back.` });
+    return parseNarrative(text);
+  }
+}
 
 // ══════════════════════════════════════════════════════════════
 // TRAP #1 FIX: Inject absolute character offsets via indexOf
