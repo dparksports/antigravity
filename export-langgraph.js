@@ -98,6 +98,35 @@ export function compileToLangGraph(recipe) {
     lines.push('');
   }
 
+  // ── v1.1: Runtime Condition Evaluator Template ──
+  const hasConditions = recipe.script_nodes.some(n => n.condition);
+  if (hasConditions) {
+    lines.push('# ══ Runtime Condition Evaluator ══');
+    lines.push('# v1.1: Inject your LLM or API-based condition checking here.');
+    lines.push('# This function is called before conditional edges are evaluated.');
+    lines.push('');
+    lines.push('def evaluate_runtime_conditions(state: AgentState) -> AgentState:');
+    lines.push(`${indent}"""`);
+    lines.push(`${indent}Evaluate dynamic conditions that cannot be resolved at compile time.`);
+    lines.push(`${indent}Replace the placeholder logic below with your actual runtime checks`);
+    lines.push(`${indent}(e.g., LLM classification, API calls, database lookups).`);
+    lines.push(`${indent}"""`);
+
+    for (const node of recipe.script_nodes) {
+      if (node.condition && node.condition.condition) {
+        const condField = sanitizePythonName(node.condition.condition);
+        lines.push(`${indent}# Condition: "${node.condition.condition}" (${node.condition.type} branch)`);
+        lines.push(`${indent}# state["${condField}"] = check_with_llm_or_api("${escapeStr(node.condition.condition)}")`);
+        lines.push(`${indent}state["${condField}"] = False  # TODO: Replace with real evaluation`);
+        lines.push('');
+      }
+    }
+
+    lines.push(`${indent}return state`);
+    lines.push('');
+    lines.push('');
+  }
+
   // ── Graph Construction ──
   lines.push('# ══ Graph Construction ══');
   lines.push('');

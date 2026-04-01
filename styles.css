@@ -330,6 +330,20 @@ body {
   padding: 10px 16px;
   border-bottom: var(--panel-border);
   flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--text-dimmed);
+  opacity: 0.3;
+  margin: 0 4px;
+}
+
+.inspector-toolbar .btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
 }
 
 #json-output {

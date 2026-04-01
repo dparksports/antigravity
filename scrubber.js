@@ -263,6 +263,16 @@ export class DualTrackScrubber {
       this._updateTimeDisplay();
     };
     this._sliderEl.addEventListener('input', this._sliderHandler);
+
+    // v1.1: Auto-pause when user grabs the slider to prevent play-loop jitter
+    this._sliderEl.removeEventListener('mousedown', this._sliderPauseHandler);
+    this._sliderPauseHandler = () => {
+      if (this._isPlaying) this.pause();
+    };
+    this._sliderEl.addEventListener('mousedown', this._sliderPauseHandler);
+    // Also handle touch for mobile
+    this._sliderEl.removeEventListener('touchstart', this._sliderPauseHandler);
+    this._sliderEl.addEventListener('touchstart', this._sliderPauseHandler);
   }
 
   _bindSpeed() {

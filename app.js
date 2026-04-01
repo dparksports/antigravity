@@ -60,6 +60,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupCanvasEvents();
   setupInspectorEvents();
   setupDragAndDrop();
+  setupKeyboardManager();
 });
 
 async function initModules() {
@@ -865,6 +866,101 @@ function setupInspectorEvents() {
     if (!currentRecipe) return showToast('No recipe to export', 'warning');
     downloadLangGraphScript(currentRecipe);
     showToast('Exported as Python LangGraph script', 'success');
+  });
+
+  // ── v1.1: Global Undo/Redo ──
+  document.getElementById('btn-undo')?.addEventListener('click', () => performUndo());
+  document.getElementById('btn-redo')?.addEventListener('click', () => performRedo());
+}
+
+function performUndo() {
+  const recipe = ledger.undo();
+  if (!recipe) return showToast('Nothing to undo', 'info');
+  currentRecipe = recipe;
+  renderer.render(recipe);
+  updateInspector(recipe);
+  updateUndoRedoButtons();
+  showToast('Undone', 'info');
+}
+
+function performRedo() {
+  const recipe = ledger.redo();
+  if (!recipe) return showToast('Nothing to redo', 'info');
+  currentRecipe = recipe;
+  renderer.render(recipe);
+  updateInspector(recipe);
+  updateUndoRedoButtons();
+  showToast('Redone', 'info');
+}
+
+function updateUndoRedoButtons() {
+  const undoBtn = document.getElementById('btn-undo');
+  const redoBtn = document.getElementById('btn-redo');
+  if (undoBtn) undoBtn.disabled = !ledger.canUndo;
+  if (redoBtn) redoBtn.disabled = !ledger.canRedo;
+}
+
+// ══════════════════════════════════════════════════════════════
+// v1.1 ADDITION #4: GLOBAL KEYBOARD MANAGER
+// ══════════════════════════════════════════════════════════════
+
+function setupKeyboardManager() {
+  document.addEventListener('keydown', (e) => {
+    // Don't intercept typing in inputs/textareas/CM6
+    const tag = e.target.tagName;
+    const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || e.target.closest('.cm-editor');
+
+    // Escape — dismiss any open modal
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      // Close Engine Bay
+      document.getElementById('modal-engine-bay')?.classList.remove('active');
+      // Close Interrogator
+      document.getElementById('modal-interrogator')?.classList.remove('active');
+      // Close Settings
+      document.getElementById('sidebar-settings')?.classList.remove('active');
+      return;
+    }
+
+    // Ctrl+Z / Cmd+Z — Undo (only when not typing)
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'z' && !isEditing) {
+      e.preventDefault();
+      performUndo();
+      return;
+    }
+
+    // Ctrl+Shift+Z / Cmd+Shift+Z — Redo
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'z' && !isEditing) {
+      e.preventDefault();
+      performRedo();
+      return;
+    }
+
+    // Ctrl+Shift+Z or Ctrl+Y — Redo (Windows convention)
+    if ((e.ctrlKey || e.metaKey) && e.key === 'y' && !isEditing) {
+      e.preventDefault();
+      performRedo();
+      return;
+    }
+
+    // Spacebar — Play/Pause scrubber (only in Control Room mode, not when editing)
+    if (e.key === ' ' && !isEditing && currentMode === MODES.CONTROL_ROOM) {
+      e.preventDefault();
+      if (scrubber) {
+        scrubber._isPlaying ? scrubber.pause() : scrubber.play();
+      }
+      return;
+    }
+
+    // Ctrl+Enter — Accept & Execute (when preview is visible)
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isEditing) {
+      const acceptBtn = document.getElementById('btn-accept-trailer');
+      if (acceptBtn && !acceptBtn.hidden) {
+        e.preventDefault();
+        acceptBtn.click();
+      }
+      return;
+    }
   });
 }
 

@@ -3,7 +3,7 @@
 // Chronicler executes DAG steps against. The Chaos Deck lets users
 // manually trigger events to force divergences.
 
-import { uuid, showToast } from './utils.js';
+import { uuid, showToast, saveToStorage, loadFromStorage } from './utils.js';
 
 const DEFAULT_WORLD = {
   time: '08:00 AM',
@@ -25,7 +25,8 @@ const DEFAULT_WORLD = {
 
 export class WorldSimulator {
   constructor() {
-    this.state = { ...DEFAULT_WORLD };
+    // v1.1: Load persisted state (survives F5) or use defaults
+    this.state = loadFromStorage('world_state') || { ...DEFAULT_WORLD };
     this._listeners = [];
     this._chaosLog = [];
   }
@@ -33,6 +34,7 @@ export class WorldSimulator {
   reset() {
     this.state = { ...DEFAULT_WORLD };
     this._chaosLog = [];
+    saveToStorage('world_state', null); // Clear persisted state
     this._notify();
   }
 
@@ -59,6 +61,7 @@ export class WorldSimulator {
     };
 
     this._chaosLog.push(event);
+    saveToStorage('world_state', this.state); // v1.1: Persist
     this._notify();
     return event;
   }
