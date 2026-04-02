@@ -29,6 +29,7 @@ const MODES = {
   CONTROL_ROOM: 'mode-control',    // Stage 3: Scrubber bottom drawer
   DIRECTORS_CUT: 'mode-cut',       // Stage 5: Retroactive diff overlay
   MULTIVERSE: 'mode-multiverse',   // P5: Timeline branch tree view
+  DEBUGGER: 'mode-debugger',       // v2.0: Visual Breakpoint introspection
 };
 
 // ══════════════════════════════════════════════════════════════
@@ -136,6 +137,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupInspectorEvents();
   setupDragAndDrop();
   setupKeyboardManager();
+  setupDebuggerEvents(); // v2.0: Visual Breakpoints
 });
 
 async function initModules() {
@@ -159,6 +161,7 @@ async function initModules() {
       onNodeHover: handleNodeHover,
       onNodeClick: handleNodeClick,
       onAssumptionDblClick: handleAssumptionDblClick,
+      onNodeAltClick: handleNodeAltClick, // v2.0: Breakpoint toggle
     }
   );
   renderer.init();
@@ -244,6 +247,28 @@ async function initModules() {
 
     // Open the Interrogator modal
     document.getElementById('interrogator-modal')?.classList.add('active');
+  });
+
+  // v2.0: Visual Breakpoint — execution paused before node
+  chronicler.onAwaitingDebug((node, contextBus) => {
+    renderer.setExecuting(node.id);
+    updateHUD(`> 🛑 BREAKPOINT: ${node.action}`);
+    showToast('🛑 Breakpoint hit — Debugger open', 'warning', 0);
+
+    // Open the Debugger Panel
+    const panel = document.getElementById('debugger-panel');
+    const actionEl = document.getElementById('debugger-node-action');
+    const idEl = document.getElementById('debugger-node-id');
+    const jsonEl = document.getElementById('debugger-json');
+    const errorEl = document.getElementById('debugger-error');
+
+    if (actionEl) actionEl.textContent = node.action;
+    if (idEl) idEl.textContent = `UUID: ${node.id}`;
+    if (jsonEl) jsonEl.value = JSON.stringify(contextBus || {}, null, 2);
+    if (errorEl) errorEl.textContent = '';
+
+    panel?.classList.add('open');
+    setMode(MODES.DEBUGGER);
   });
 
   // Scrubber
@@ -686,6 +711,36 @@ function handleNodeClick(nodeData) {
   }
 }
 
+/**
+ * v2.0: Alt+Click on a Cytoscape node to toggle a Visual Breakpoint.
+ * Syncs both the recipe data model AND the Cytoscape canvas state.
+ */
+function handleNodeAltClick(nodeData) {
+  if (!currentRecipe) return;
+
+  const node = currentRecipe.script_nodes.find(n => n.id === nodeData.id);
+  if (!node) return;
+
+  // Toggle breakpoint on the recipe data model
+  node.isBreakpoint = !node.isBreakpoint;
+
+  // Sync to Cytoscape canvas WITHOUT triggering full re-layout
+  const cyNode = renderer.cy.$(`#${node.id}`);
+  if (cyNode.length) {
+    cyNode.data('isBreakpoint', node.isBreakpoint);
+    // Update label: prepend/remove 🛑
+    const baseLabel = (node.mcp_tool && node.idempotent === false ? '🔒 ' : '') +
+      (node.action.length > 45 ? node.action.substring(0, 42) + '…' : node.action);
+    cyNode.data('label', node.isBreakpoint ? `🛑 ${baseLabel}` : baseLabel);
+  }
+
+  showToast(
+    node.isBreakpoint ? `🛑 Breakpoint set: ${node.action}` : `Breakpoint removed: ${node.action}`,
+    node.isBreakpoint ? 'warning' : 'success',
+    2000
+  );
+}
+
 // ══════════════════════════════════════════════════════════════
 // ASSUMPTION RESOLUTION (Interactive Canvas Mutation)
 // ══════════════════════════════════════════════════════════════
@@ -987,6 +1042,9 @@ function setMode(mode) {
       break;
     case MODES.DIRECTORS_CUT:
       document.getElementById('retrodiff-overlay')?.classList.add('active');
+      break;
+    case MODES.DEBUGGER:
+      // Debugger panel is managed via .open class, not stage-overlay
       break;
   }
 
@@ -1548,6 +1606,85 @@ function setupKeyboardManager() {
         acceptBtn.click();
       }
       return;
+    }
+  });
+}
+
+// ══════════════════════════════════════════════════════════════
+// v2.0: DEBUGGER PANEL (Visual Breakpoints)
+// ══════════════════════════════════════════════════════════════
+
+function setupDebuggerEvents() {
+  const panel = document.getElementById('debugger-panel');
+  const jsonEl = document.getElementById('debugger-json');
+  const errorEl = document.getElementById('debugger-error');
+
+  function closeDebugger() {
+    panel?.classList.remove('open');
+    if (currentMode === MODES.DEBUGGER) {
+      setMode(MODES.STUDIO);
+    }
+  }
+
+  // Step Forward (▶) — Pre-Flight Trap #2: Strict JSON parse guard
+  document.getElementById('btn-debugger-step')?.addEventListener('click', () => {
+    const raw = jsonEl?.value || '{}';
+
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      // Trap #2: Invalid JSON must NOT hang the _debugResolver Promise
+      if (errorEl) errorEl.textContent = `⚠ JSON Syntax Error: ${err.message}`;
+      showToast('Invalid JSON — fix before stepping', 'error');
+      return;
+    }
+
+    if (errorEl) errorEl.textContent = '';
+
+    // Resume execution with the edited ContextBus
+    chronicler.resumeDebug(parsed);
+    closeDebugger();
+    renderer.setExecuting(null);
+    showToast('▶ Stepping forward…', 'success', 1500);
+  });
+
+  // Close button (×)
+  document.getElementById('btn-debugger-close')?.addEventListener('click', () => {
+    // NOTE: Closing the panel does NOT resume execution —
+    // the Chronicler remains suspended on the volatile Promise.
+    // The Director can re-open via Alt+Click or the node will remain paused.
+    closeDebugger();
+    showToast('Debugger closed — execution still paused', 'warning', 3000);
+  });
+
+  // Clear All Breakpoints (🧹)
+  document.getElementById('btn-debugger-remove-all')?.addEventListener('click', () => {
+    if (!currentRecipe) return;
+
+    let count = 0;
+    for (const node of currentRecipe.script_nodes) {
+      if (node.isBreakpoint) {
+        node.isBreakpoint = false;
+        const cyNode = renderer.cy.$(`#${node.id}`);
+        if (cyNode.length) {
+          cyNode.data('isBreakpoint', false);
+          const baseLabel = (node.mcp_tool && node.idempotent === false ? '🔒 ' : '') +
+            (node.action.length > 45 ? node.action.substring(0, 42) + '…' : node.action);
+          cyNode.data('label', baseLabel);
+        }
+        count++;
+      }
+    }
+
+    showToast(`Cleared ${count} breakpoint${count !== 1 ? 's' : ''}`, 'success', 2000);
+  });
+
+  // Escape key closes debugger panel
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && panel?.classList.contains('open')) {
+      closeDebugger();
+      showToast('Debugger closed — execution still paused', 'warning', 3000);
     }
   });
 }

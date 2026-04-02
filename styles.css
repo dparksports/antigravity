@@ -1825,3 +1825,159 @@ body.mode-cut #panel-canvas {
   color: var(--text-dimmed);
   letter-spacing: 1px;
 }
+
+/* ══════════════════════════════════════════════════════════════
+   v2.0: DEBUGGER PANEL (Visual Breakpoints)
+   ══════════════════════════════════════════════════════════════ */
+
+.debugger-panel {
+  position: fixed;
+  top: 48px;
+  right: -420px;
+  width: 400px;
+  bottom: 0;
+  background: rgba(15, 23, 42, 0.97);
+  backdrop-filter: blur(16px);
+  border-left: 2px solid #ef4444;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  transition: right 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.5);
+}
+
+.debugger-panel.open {
+  right: 0;
+}
+
+.debugger-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid rgba(239, 68, 68, 0.2);
+  background: rgba(239, 68, 68, 0.05);
+}
+
+.debugger-title {
+  font-weight: 700;
+  font-size: 0.95rem;
+  color: #ef4444;
+  letter-spacing: 0.5px;
+}
+
+.debugger-close {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: 1.4rem;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  transition: all 0.2s;
+}
+.debugger-close:hover {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.debugger-node-info {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.debugger-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+  color: var(--text-dimmed);
+  margin-bottom: 6px;
+}
+
+.debugger-hint {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.debugger-node-action {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.4;
+  margin-bottom: 4px;
+}
+
+.debugger-node-id {
+  font-size: 0.7rem;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  color: var(--text-dimmed);
+}
+
+.debugger-section {
+  flex: 1;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.debugger-json {
+  flex: 1;
+  width: 100%;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  color: #a5f3fc;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  padding: 12px 14px;
+  resize: none;
+  outline: none;
+  transition: border-color 0.2s;
+  tab-size: 2;
+}
+.debugger-json:focus {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.15);
+}
+
+.debugger-error {
+  font-size: 0.75rem;
+  color: #ef4444;
+  margin-top: 6px;
+  min-height: 18px;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+.debugger-actions {
+  padding: 16px 20px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  gap: 8px;
+}
+
+.debugger-step-btn {
+  flex: 1;
+  background: linear-gradient(135deg, #ef4444, #b91c1c) !important;
+  border: none;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  padding: 10px 16px;
+  transition: all 0.2s;
+}
+.debugger-step-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 16px rgba(239, 68, 68, 0.3);
+}
+
+/* Breakpoint pulse animation on canvas node */
+@keyframes breakpoint-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
+  50% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+}

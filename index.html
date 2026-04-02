@@ -302,6 +302,27 @@
     </div>
   </div>
 </div>
+<!-- v2.0: Debugger Panel (Visual Breakpoints) -->
+<div class="debugger-panel" id="debugger-panel">
+  <div class="debugger-header">
+    <div class="debugger-title">🛑 Visual Breakpoint</div>
+    <button class="debugger-close" id="btn-debugger-close">&times;</button>
+  </div>
+  <div class="debugger-node-info">
+    <div class="debugger-label">Paused Before</div>
+    <div class="debugger-node-action" id="debugger-node-action">—</div>
+    <div class="debugger-node-id" id="debugger-node-id"></div>
+  </div>
+  <div class="debugger-section">
+    <div class="debugger-label">ContextBus RAM <span class="debugger-hint">(editable)</span></div>
+    <textarea class="debugger-json" id="debugger-json" spellcheck="false"></textarea>
+    <div class="debugger-error" id="debugger-error"></div>
+  </div>
+  <div class="debugger-actions">
+    <button class="btn btn-primary debugger-step-btn" id="btn-debugger-step">▶ Step Forward</button>
+    <button class="btn btn-ghost" id="btn-debugger-remove-all" title="Remove all breakpoints">🧹 Clear All 🛑</button>
+  </div>
+</div>
 
 <!-- Settings Panel -->
 <div class="settings-panel" id="settings-panel">

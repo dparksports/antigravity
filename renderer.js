@@ -7,6 +7,7 @@ export class DAGRenderer {
     this.onNodeClick = options.onNodeClick || (() => {});
     this.onAssumptionDblClick = options.onAssumptionDblClick || (() => {});
     this.onNodeSelect = options.onNodeSelect || (() => {});
+    this.onNodeAltClick = options.onNodeAltClick || (() => {}); // v2.0: Breakpoint toggle
     this.cy = null;
     this._animateEntries = options.animate !== false;
     this._glowInterval = null;
@@ -129,6 +130,18 @@ export class DAGRenderer {
           'background-color': 'rgba(239, 68, 68, 0.08)',
         }
       },
+      // v2.0: Visual Breakpoint node (🛑)
+      {
+        selector: 'node[?isBreakpoint]',
+        style: {
+          'border-color': '#ef4444',
+          'border-width': 3,
+          'border-style': 'solid',
+          'background-color': 'rgba(239, 68, 68, 0.12)',
+          'overlay-color': '#ef4444',
+          'overlay-opacity': 0.08,
+        }
+      },
       // P6: Sub-Recipe compound parent node
       {
         selector: 'node[?isSubRecipe]',
@@ -225,9 +238,15 @@ export class DAGRenderer {
     });
 
     // Click → select and show in JSON
+    // v2.0 Pre-Flight Trap #1: Cytoscape wraps browser events.
+    // We must access e.originalEvent to check modifier keys.
     this.cy.on('tap', 'node', (e) => {
-      const node = e.target;
-      this.onNodeClick(node.data());
+      const nodeData = e.target.data();
+      if (e.originalEvent && e.originalEvent.altKey) {
+        this.onNodeAltClick(nodeData);
+      } else {
+        this.onNodeClick(nodeData);
+      }
     });
 
     // Double-click assumption node → resolution modal

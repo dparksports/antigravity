@@ -14,6 +14,7 @@
 
 import { uuid, sleep, topologicalSort, deepClone } from './utils.js';
 import { WorldSimulator } from './world-simulator.js'; // Static import (no hot-loop penalty)
+import { saveToStorage } from './utils.js'; // v2.0: Persist debug RAM edits
 
 const HEARTBEAT_MS = 1500; // Per-node execution window
 
@@ -28,6 +29,8 @@ export class Chronicler {
     this._onDivergence = null;
     this._onComplete = null;
     this._onAwaitingDirector = null; // P2: HITL callback
+    this._onAwaitingDebug = null;    // v2.0: Breakpoint callback
+    this._debugResolver = null;      // v2.0: Volatile debug Promise resolver
     this._executionLog = [];
     this._stepIndex = 0;
   }
@@ -37,6 +40,7 @@ export class Chronicler {
   onDivergence(cb) { this._onDivergence = cb; }
   onComplete(cb) { this._onComplete = cb; }
   onAwaitingDirector(cb) { this._onAwaitingDirector = cb; } // P2
+  onAwaitingDebug(cb) { this._onAwaitingDebug = cb; }       // v2.0
 
   get isRunning() { return this._isRunning; }
   get isPaused() { return this._isPaused; }
@@ -167,6 +171,20 @@ export class Chronicler {
           this._stepIndex++;
           continue;
         }
+      }
+
+      // ── v2.0: VISUAL BREAKPOINT CHECK ──
+      // Ephemeral session pause via volatile Promise (NOT a durable cursor).
+      // If F5 is hit, the Promise evaporates and execution reverts to last checkpoint.
+      if (node.isBreakpoint) {
+        this._onStepStart?.(node, this._stepIndex);
+        this._onAwaitingDebug?.(node, this.world.getState().context_bus);
+
+        // Suspend execution until resumeDebug() is called
+        await new Promise(resolve => { this._debugResolver = resolve; });
+        this._debugResolver = null;
+
+        if (!this._isRunning) break;
       }
 
       // ── HEARTBEAT START ──
@@ -401,6 +419,23 @@ export class Chronicler {
       return JSON.parse(hydrated);
     } catch {
       return params; // If hydration broke JSON, return original
+    }
+  }
+
+  /**
+   * v2.0: Resume from a Visual Breakpoint.
+   * Forcefully overwrites the ContextBus RAM and persists to IndexedDB
+   * (Pre-Flight Trap #3: Amnesia Trap — prevents cache desync).
+   */
+  resumeDebug(newContextBus) {
+    this.world.state.context_bus = newContextBus;
+    // Force the DurableCache to flush this manual edit to disk
+    saveToStorage('world_state', this.world.state);
+    this.world._notify?.(); // Update UI subscribers
+
+    if (this._debugResolver) {
+      this._debugResolver();
+      this._debugResolver = null;
     }
   }
 
