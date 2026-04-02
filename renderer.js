@@ -119,6 +119,16 @@ export class DAGRenderer {
           'border-color': '#7c3aed',
         }
       },
+      // P5: Locked node (non-idempotent MCP tool executed)
+      {
+        selector: 'node[?isLocked]',
+        style: {
+          'border-color': '#ef4444',
+          'border-width': 3,
+          'border-style': 'double',
+          'background-color': 'rgba(239, 68, 68, 0.08)',
+        }
+      },
 
       // ── Edges ──
       {
@@ -245,7 +255,7 @@ export class DAGRenderer {
         group: 'nodes',
         data: {
           id: node.id,
-          label: this._truncateLabel(node.action),
+          label: (node.mcp_tool && node.idempotent === false ? '🔒 ' : '') + this._truncateLabel(node.action),
           fullAction: node.action,
           originQuote: node.origin_quote,
           isAssumption: node.is_assumption,
@@ -254,6 +264,9 @@ export class DAGRenderer {
           condition: node.condition,
           requiredIngredients: node.required_ingredients,
           approved: node.is_assumption ? false : undefined,
+          // P5: MCP tool mapping and idempotency
+          mcpTool: node.mcp_tool || null,
+          isLocked: node.mcp_tool && node.idempotent === false ? true : false,
         }
       });
     }

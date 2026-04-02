@@ -14,7 +14,7 @@ import { ContinuityEditor } from './continuity.js';
 import { downloadLangGraphScript } from './export-langgraph.js';
 import * as Forecaster from './forecaster.js';
 import {
-  showToast, downloadFile, copyToClipboard, deepClone, escapeHtml,
+  uuid, showToast, downloadFile, copyToClipboard, deepClone, escapeHtml,
   initDurableCache
 } from './utils.js';
 
@@ -28,6 +28,7 @@ const MODES = {
   THEATER: 'mode-theater',         // Stage 2: Cinematic trailer overlay
   CONTROL_ROOM: 'mode-control',    // Stage 3: Scrubber bottom drawer
   DIRECTORS_CUT: 'mode-cut',       // Stage 5: Retroactive diff overlay
+  MULTIVERSE: 'mode-multiverse',   // P5: Timeline branch tree view
 };
 
 // ══════════════════════════════════════════════════════════════
@@ -1238,6 +1239,235 @@ function updateUndoRedoButtons() {
 }
 
 // ══════════════════════════════════════════════════════════════
+// P5: MULTIVERSE TREE VIEWER
+// ══════════════════════════════════════════════════════════════
+
+function openMultiverse() {
+  // Remove existing overlay if present
+  document.getElementById('multiverse-overlay')?.remove();
+
+  const tree = ledger.getMultiverseTree();
+  if (tree.length === 0) {
+    showToast('No timeline history yet', 'info');
+    return;
+  }
+
+  const overlay = document.createElement('div');
+  overlay.id = 'multiverse-overlay';
+  overlay.style.cssText = `
+    position: fixed; inset: 0; z-index: 10000;
+    background: rgba(0, 0, 0, 0.85); backdrop-filter: blur(12px);
+    display: flex; flex-direction: column; align-items: center;
+    padding: 40px; overflow-y: auto;
+  `;
+
+  // Build tree HTML
+  const header = `
+    <div style="text-align: center; margin-bottom: 24px;">
+      <h2 style="color: #e2e8f0; font-size: 1.5rem; margin: 0;">🌌 Multiverse Timeline</h2>
+      <p style="color: #94a3b8; font-size: 0.85rem; margin: 8px 0 0;">
+        ${tree.length} snapshots · Click to jump · 🔒 = irreversible action
+      </p>
+    </div>
+  `;
+
+  // Sort tree by timestamp for display
+  const sorted = [...tree].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+
+  let rows = '';
+  for (const snap of sorted) {
+    const isCurrent = snap.isCurrent;
+    const isLocked = snap.lockedNodeIds.length > 0;
+    const hasBranches = snap.childIds.length > 1;
+    const depth = ledger._getAncestorChain ? 0 : 0; // Visual indent would need tree walk
+
+    const bg = isCurrent ? 'rgba(99, 102, 241, 0.15)' : 'rgba(30, 41, 59, 0.6)';
+    const border = isCurrent ? '#6366f1' : isLocked ? '#ef4444' : '#334155';
+    const cursor = isCurrent ? 'default' : 'pointer';
+
+    rows += `
+      <div class="multiverse-node" data-snap-id="${snap.id}"
+           style="background: ${bg}; border: 1px solid ${border}; border-radius: 10px;
+                  padding: 12px 16px; margin: 4px 0; cursor: ${cursor};
+                  display: flex; align-items: center; gap: 12px; min-width: 400px;
+                  transition: all 0.2s; opacity: ${isCurrent ? 1 : 0.7};"
+           onmouseenter="this.style.opacity='1'; this.style.transform='translateX(4px)'"
+           onmouseleave="this.style.opacity='${isCurrent ? 1 : 0.7}'; this.style.transform='none'">
+        <span style="font-size: 1.2rem; flex-shrink: 0;">
+          ${isCurrent ? '▶️' : isLocked ? '🔒' : hasBranches ? '🌿' : '⏺'}
+        </span>
+        <div style="flex: 1; min-width: 0;">
+          <div style="color: ${isCurrent ? '#a5b4fc' : '#e2e8f0'}; font-weight: ${isCurrent ? '600' : '400'}; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+            ${snap.label || 'Unnamed snapshot'}
+          </div>
+          <div style="color: #64748b; font-size: 0.75rem; margin-top: 2px;">
+            ${new Date(snap.timestamp).toLocaleString()}
+            ${hasBranches ? ` · ${snap.childIds.length} branches` : ''}
+            ${isLocked ? ` · ${snap.lockedNodeIds.length} locked` : ''}
+          </div>
+        </div>
+        ${isCurrent ? '<span style="color: #6366f1; font-size: 0.75rem; font-weight: 600;">HEAD</span>' : ''}
+      </div>
+    `;
+  }
+
+  overlay.innerHTML = `
+    ${header}
+    <div style="width: 100%; max-width: 600px;">${rows}</div>
+    <button id="multiverse-close" style="
+      margin-top: 24px; padding: 10px 24px; border-radius: 8px;
+      background: var(--bg-elevated, #1e293b); color: #e2e8f0;
+      border: 1px solid #334155; cursor: pointer; font-size: 0.9rem;
+    ">Close (Esc)</button>
+  `;
+
+  document.body.appendChild(overlay);
+
+  // Wire click-to-jump
+  overlay.querySelectorAll('.multiverse-node').forEach(el => {
+    el.addEventListener('click', () => {
+      const targetId = el.dataset.snapId;
+      if (targetId === ledger.headId) return;
+
+      // P5: Check for temporal paradox (locked nodes in the rewind path)
+      const blocker = ledger.findLockBlockingJump(targetId);
+      if (blocker) {
+        handleTemporalParadox(targetId, blocker);
+        return;
+      }
+
+      // Safe jump
+      const recipe = ledger.jumpTo(targetId);
+      if (recipe) {
+        currentRecipe = recipe;
+        renderer.render(recipe);
+        updateInspector(recipe);
+        editor.setText(rebuildNarrativeText(recipe));
+        updateUndoRedoButtons();
+        showToast('Jumped to timeline snapshot', 'success');
+        closeMultiverse();
+      }
+    });
+  });
+
+  // Wire close
+  document.getElementById('multiverse-close')?.addEventListener('click', closeMultiverse);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeMultiverse(); });
+  document.addEventListener('keydown', function escHandler(e) {
+    if (e.key === 'Escape') { closeMultiverse(); document.removeEventListener('keydown', escHandler); }
+  });
+}
+
+function closeMultiverse() {
+  document.getElementById('multiverse-overlay')?.remove();
+}
+
+/**
+ * P5: Handle temporal paradox — user is trying to jump past a 🔒 locked node.
+ * Opens Interrogator-style modal offering compensating transaction.
+ */
+function handleTemporalParadox(targetId, blockerSnapshot) {
+  const lockedNodes = blockerSnapshot.lockedNodeIds;
+  const toolNames = [];
+
+  // Find the MCP tools used by the locked nodes
+  if (currentRecipe) {
+    for (const nodeId of lockedNodes) {
+      const node = currentRecipe.script_nodes.find(n => n.id === nodeId);
+      if (node?.mcp_tool) {
+        const mcpTool = (window._mcpTools || []).find(t => t.name === node.mcp_tool);
+        toolNames.push({
+          nodeId: node.id,
+          action: node.action,
+          tool: node.mcp_tool,
+          compensate: mcpTool?.compensate_with || null,
+        });
+      }
+    }
+  }
+
+  const hasCompensation = toolNames.some(t => t.compensate);
+
+  closeMultiverse();
+
+  // Build the paradox warning
+  const paradoxMsg = toolNames.map(t => {
+    const comp = t.compensate ? `\nCompensating action: ${t.compensate}` : '\n⚠️ No compensating action available';
+    return `🔒 ${t.action} (${t.tool})${comp}`;
+  }).join('\n\n');
+
+  // Use the Interrogator to present the paradox
+  if (hasCompensation && window._mcpRelay) {
+    const confirmed = confirm(
+      `⚠️ Temporal Paradox\n\n` +
+      `You are attempting to rewind past irreversible real-world actions:\n\n` +
+      `${paradoxMsg}\n\n` +
+      `Execute compensating transactions via MCP Relay to unlock this timeline branch?`
+    );
+
+    if (confirmed) {
+      // Execute all compensating transactions
+      let pending = toolNames.filter(t => t.compensate).length;
+
+      for (const t of toolNames) {
+        if (!t.compensate) continue;
+
+        window._mcpRelay.send(JSON.stringify({
+          type: 'execute_tool',
+          tool: t.compensate,
+          request_id: uuid(),
+          parameters: { source_node: t.nodeId },
+        }));
+      }
+
+      // Listen for results
+      const originalHandler = window._mcpRelay.onmessage;
+      window._mcpRelay.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'tool_result' && msg.success) {
+          pending--;
+          showToast(`Compensating action complete: ${msg.tool}`, 'success');
+
+          if (pending <= 0) {
+            // All compensations successful — unlock and jump
+            for (const nodeId of lockedNodes) {
+              ledger.unlockNode(nodeId);
+            }
+
+            const recipe = ledger.jumpTo(targetId);
+            if (recipe) {
+              currentRecipe = recipe;
+              renderer.render(recipe);
+              updateInspector(recipe);
+              editor.setText(rebuildNarrativeText(recipe));
+              updateUndoRedoButtons();
+              showToast('Timeline unlocked — jumped to snapshot', 'success');
+            }
+
+            window._mcpRelay.onmessage = originalHandler;
+          }
+        } else if (msg.type === 'tool_result' && !msg.success) {
+          showToast(`Compensating action failed: ${msg.error}`, 'error');
+          window._mcpRelay.onmessage = originalHandler;
+        } else {
+          // Pass through other messages
+          originalHandler?.(event);
+        }
+      };
+    }
+  } else {
+    alert(
+      `🔒 Temporal Paradox — Timeline Locked\n\n` +
+      `Cannot rewind past irreversible real-world actions:\n\n` +
+      `${paradoxMsg}\n\n` +
+      (hasCompensation
+        ? `Connect to the MCP Relay to execute compensating transactions.`
+        : `No compensating actions are available for these operations.`)
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
 // v1.1 ADDITION #4: GLOBAL KEYBOARD MANAGER
 // ══════════════════════════════════════════════════════════════
 
@@ -1270,6 +1500,13 @@ function setupKeyboardManager() {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'z' && !isEditing) {
       e.preventDefault();
       performRedo();
+      return;
+    }
+
+    // Ctrl+M / Cmd+M — P5: Open Multiverse Tree
+    if ((e.ctrlKey || e.metaKey) && e.key === 'm' && !isEditing) {
+      e.preventDefault();
+      openMultiverse();
       return;
     }
 
