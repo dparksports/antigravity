@@ -271,6 +271,18 @@ async function initModules() {
     setMode(MODES.DEBUGGER);
   });
 
+  // v2.0 P3: Autonomous Healing — LLM attempts auto-correction before Director intervention
+  chronicler.onAwaitingAutonomy((node, error, contextBus) => {
+    updateHUD(`> 🤖 Attempting Autonomous Heal: ${node.action}`);
+    showToast('🤖 Auto-healing tool failure…', 'info', 3000);
+    worker.postMessage({
+      type: 'auto_heal',
+      node: { id: node.id, action: node.action, mcp_tool: node.mcp_tool, parameters: node.parameters },
+      error,
+      contextBus,
+    });
+  });
+
   // Scrubber
   scrubber = new DualTrackScrubber(
     document.getElementById('scrubber-tracks'),
@@ -659,6 +671,20 @@ function handleWorkerMessage(e) {
       // Store pending mutation for accept/undo
       window._pendingMutation = { mutatedRecipe, diff };
       showToast('Director\'s Note processed — review the Retroactive Diff', 'info');
+    }
+  }
+
+  // v2.0 P3: Handle Autonomous Healing result from worker
+  else if (type === 'heal_result') {
+    const { newParameters, healError } = e.data;
+    if (newParameters) {
+      updateHUD('> 🤖 Auto-heal successful — retrying tool…');
+      showToast('🤖 Auto-healed! Retrying…', 'success', 2000);
+      chronicler.resumeAutonomy(newParameters);
+    } else {
+      updateHUD(`> 🤖 Auto-heal failed: ${healError || 'No correction found'}`);
+      showToast('Auto-heal failed — falling back to divergence', 'warning', 3000);
+      chronicler.resumeAutonomy(null); // Fall through to standard flow
     }
   }
 }

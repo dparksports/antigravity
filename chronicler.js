@@ -32,6 +32,8 @@ export class Chronicler {
     this._onAwaitingDebug = null;    // v2.0: Breakpoint callback
     this._debugResolver = null;      // v2.0: Volatile debug Promise resolver
     this._isStepping = false;        // v2.0: Step-over mode (pause after each node)
+    this._onAwaitingAutonomy = null;  // v2.0 P3: Auto-heal callback
+    this._autonomyResolver = null;   // v2.0 P3: Volatile auto-heal Promise resolver
     this._executionLog = [];
     this._stepIndex = 0;
   }
@@ -42,6 +44,7 @@ export class Chronicler {
   onComplete(cb) { this._onComplete = cb; }
   onAwaitingDirector(cb) { this._onAwaitingDirector = cb; } // P2
   onAwaitingDebug(cb) { this._onAwaitingDebug = cb; }       // v2.0
+  onAwaitingAutonomy(cb) { this._onAwaitingAutonomy = cb; }  // v2.0 P3
 
   get isRunning() { return this._isRunning; }
   get isPaused() { return this._isPaused; }
@@ -57,6 +60,7 @@ export class Chronicler {
   async execute(recipe, resumeCursor = null) {
     this._isRunning = true;
     this._isPaused = false;
+    this._currentRecipe = recipe; // v2.0 P3: Stash for resumeAutonomy() access
 
     // ── P2 PATCH 1: TELEMETRY STITCHING ──
     // Hydrate from historical log instead of generating fake events
@@ -263,6 +267,28 @@ export class Chronicler {
 
             this._applyWorldEffects(node);
           } else {
+            // ── v2.0 P3: AUTONOMOUS HEALING ATTEMPT ──
+            // If the tool fails and we haven't retried yet, ask the LLM to auto-correct.
+            if (!node._healRetryCount) {
+              node._healRetryCount = 1;
+              this._onAwaitingAutonomy?.(node, mcpResult.error, this.world.getState().context_bus);
+
+              // Suspend execution until resumeAutonomy() is called
+              await new Promise(resolve => { this._autonomyResolver = resolve; });
+              this._autonomyResolver = null;
+
+              if (!this._isRunning) break;
+
+              // If auto-heal provided new parameters, retry this node
+              if (node._healedParams) {
+                node.parameters = node._healedParams;
+                delete node._healedParams;
+                this._stepIndex--; // Rewind to re-execute this same node
+                continue; // Loop back to retry
+              }
+            }
+
+            // Auto-heal exhausted or not attempted — fall through to divergence
             divergenceFlag = true;
             executionStatus = 'skipped';
             causalDefense = `MCP Tool '${node.mcp_tool}' failed: ${mcpResult.error}`;
@@ -455,6 +481,33 @@ export class Chronicler {
     this._isPaused = false;
   }
 
+  /**
+   * v2.0 P3: Resume from an Autonomous Healing attempt.
+   * Injects the corrected parameters from the LLM back into the node.
+   */
+  resumeAutonomy(newParameters) {
+    if (newParameters) {
+      // Stash on the node; the retry loop will pick it up
+      // We can't just set node.parameters here because the loop holds a reference
+      // We need a way to signal back. Use a temp property.
+      // The node reference in the loop IS the same object, so this works:
+      const nodes = this._currentRecipe?.script_nodes;
+      if (nodes) {
+        for (const n of nodes) {
+          if (n._healRetryCount && !n._healedParams) {
+            n._healedParams = newParameters;
+            break;
+          }
+        }
+      }
+    }
+
+    if (this._autonomyResolver) {
+      this._autonomyResolver();
+      this._autonomyResolver = null;
+    }
+  }
+
   cancel() {
     this._isRunning = false;
     this._isPaused = false;
@@ -462,6 +515,11 @@ export class Chronicler {
     if (this._debugResolver) {
       this._debugResolver();
       this._debugResolver = null;
+    }
+    // P3: Unblock autonomous heal Promises
+    if (this._autonomyResolver) {
+      this._autonomyResolver();
+      this._autonomyResolver = null;
     }
     this._isStepping = false;
     // P2: Clear any durable cursor on explicit cancel

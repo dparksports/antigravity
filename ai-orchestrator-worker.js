@@ -108,6 +108,62 @@ self.onmessage = async function(e) {
       self.postMessage({ type: 'error', error: err.message });
     }
   }
+
+  // v2.0 P3: Autonomous Healing — LLM auto-corrects failed tool parameters
+  else if (type === 'auto_heal') {
+    const { node, error, contextBus } = e.data;
+
+    if (_engineMode !== 'local_llm' || !_localLLMEndpoint) {
+      // No LLM available — signal failure immediately
+      self.postMessage({ type: 'heal_result', newParameters: null, healError: 'No LLM connected for auto-heal' });
+      return;
+    }
+
+    self.postMessage({ type: 'hud', text: `> 🤖 Auto-Heal Daemon: Analyzing ${node.mcp_tool} failure…` });
+
+    try {
+      const healPrompt = `You are the Auto-Heal Daemon. A tool execution failed. Look at the error and the ContextBus, and return ONLY the corrected \`parameters\` JSON object.
+CRITICAL: If the parameters use \`{{node_id.output.key}}\` JSONPath templates, you MUST preserve that exact syntax!
+Do NOT add explanation. Return ONLY pure JSON.
+
+FAILED TOOL: ${node.mcp_tool}
+NODE ACTION: ${node.action}
+CURRENT PARAMETERS: ${JSON.stringify(node.parameters, null, 2)}
+ERROR: ${error}
+CONTEXT BUS: ${JSON.stringify(contextBus, null, 2)}
+
+Return the corrected parameters JSON object:`;
+
+      const resp = await fetch(`${_localLLMEndpoint}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: _localLLMModel,
+          messages: [
+            { role: 'system', content: 'You are the Auto-Heal Daemon. Return ONLY a valid JSON object containing corrected tool parameters. No markdown, no explanation.' },
+            { role: 'user', content: healPrompt },
+          ],
+          temperature: 0.1,
+          max_tokens: 2048,
+        }),
+      });
+
+      if (!resp.ok) {
+        self.postMessage({ type: 'heal_result', newParameters: null, healError: `LLM HTTP ${resp.status}` });
+        return;
+      }
+
+      const data = await resp.json();
+      const raw = data.choices?.[0]?.message?.content || '';
+      const cleaned = raw.replace(/```json?\s*/g, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(cleaned);
+
+      self.postMessage({ type: 'hud', text: '> 🤖 Auto-Heal: Parameters corrected. Retrying…' });
+      self.postMessage({ type: 'heal_result', newParameters: parsed });
+    } catch (healErr) {
+      self.postMessage({ type: 'heal_result', newParameters: null, healError: healErr.message });
+    }
+  }
 };
 
 // ══════════════════════════════════════════════════════════════
