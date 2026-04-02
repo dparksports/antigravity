@@ -548,7 +548,11 @@ function requestParse(text) {
   
   editor.setThinking();
   updateHUD('> Dispatching to parser…');
-  worker.postMessage({ type: 'parse', text });
+  worker.postMessage({
+    type: 'parse',
+    text,
+    memories: ledger.getMemories(), // v2.0: Episodic Memory injection
+  });
 }
 
 function handleWorkerMessage(e) {
@@ -990,6 +994,14 @@ function handleScrubberNodeClick(data, side) {
 function handleDirectorsNote({ nodeId, note, planned, actual }) {
   if (!currentRecipe) return;
 
+  // v2.0 Phase 2: Save as global episodic memory if checkbox is checked
+  const globalCheckbox = document.getElementById('save-global-rule');
+  if (globalCheckbox?.checked) {
+    ledger.saveMemory(note);
+    globalCheckbox.checked = false; // Reset UI
+    showToast('🧠 Saved as Global Director\'s Rule', 'success', 2000);
+  }
+
   // P2: Check if this is a resume from a durable HITL checkpoint
   const isResumeFromCheckpoint = window._awaitingDirectorContext &&
     window._awaitingDirectorContext.node.id === nodeId;
@@ -1000,6 +1012,7 @@ function handleDirectorsNote({ nodeId, note, planned, actual }) {
     recipe: currentRecipe,
     divergenceLog: actual,
     directorsNote: note,
+    memories: ledger.getMemories(), // v2.0: Inject episodic memories
   });
 
   if (isResumeFromCheckpoint) {

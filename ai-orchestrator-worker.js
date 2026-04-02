@@ -30,7 +30,7 @@ let _mcpTools = [];
 // ══════════════════════════════════════════════════════════════
 
 self.onmessage = async function(e) {
-  const { type, text, engine, recipe, divergenceLog, directorsNote, endpoint, model, tools } = e.data;
+  const { type, text, engine, recipe, divergenceLog, directorsNote, endpoint, model, tools, memories } = e.data;
 
   // v1.2 P1: Configure BYOM engine
   if (type === 'set_engine') {
@@ -63,7 +63,7 @@ self.onmessage = async function(e) {
       if (_engineMode === 'local_llm' && _localLLMEndpoint) {
         // v1.2 P1: Parse via local LLM daemon (Ollama, LM Studio, etc.)
         self.postMessage({ type: 'hud', text: `> Sending to ${_localLLMModel}…` });
-        result = await parseViaLocalLLM(text);
+        result = await parseViaLocalLLM(text, memories);
       } else {
         // Default: heuristic parser
         result = parseNarrative(text);
@@ -97,7 +97,7 @@ self.onmessage = async function(e) {
       if (_engineMode === 'local_llm' && _localLLMEndpoint) {
         // v1.2: AI-powered mutation via local LLM
         self.postMessage({ type: 'hud', text: `> Sending mutation to ${_localLLMModel}…` });
-        mutated = await mutateViaLocalLLM(recipe, divergenceLog, directorsNote);
+        mutated = await mutateViaLocalLLM(recipe, divergenceLog, directorsNote, memories);
       } else {
         mutated = mutateDag(recipe, divergenceLog, directorsNote);
       }
@@ -111,10 +111,20 @@ self.onmessage = async function(e) {
 };
 
 // ══════════════════════════════════════════════════════════════
+// EPISODIC MEMORY PROMPT INJECTION (v2.0 Phase 2)
+// ══════════════════════════════════════════════════════════════
+
+function buildMemoryPromptBlock(memories) {
+  if (!memories || memories.length === 0) return '';
+  const rules = memories.map((m, i) => `${i + 1}. "${m.text}" (${m.savedAt})`).join('\n');
+  return `\n\nGLOBAL DIRECTOR PREFERENCES (Episodic Memory):\nThe following are persistent rules the Director has established across all sessions. Proactively apply these historical constraints as 'ingredients' or modified behaviors to the generated recipe structure and conditions.\n${rules}`;
+}
+
+// ══════════════════════════════════════════════════════════════
 // v1.2 P1: LOCAL LLM PARSING (OpenAI-compatible endpoint)
 // ══════════════════════════════════════════════════════════════
 
-async function parseViaLocalLLM(text) {
+async function parseViaLocalLLM(text, memories = []) {
   let systemPrompt = `You are a Semantic Recipe Compiler. Given a natural language directive, extract a JSON object with these fields:
 - motif: The overarching theme/constraint (string)
 - ingredients: Array of { id, type ("resource"|"constraint"|"preference"), definition }
@@ -143,6 +153,9 @@ SUB-RECIPES: If the user groups multiple steps into a named block (e.g., "Mornin
 - A "sub_recipes" array at the recipe root: [{ "id": "uuid", "name": "Morning Routine" }]
 - A "sub_recipe_id" field on each child node pointing to the sub-recipe's UUID`;
   }
+
+  // v2.0 Phase 2: Inject episodic memories as global preferences
+  systemPrompt += buildMemoryPromptBlock(memories);
 
   try {
     const resp = await fetch(`${_localLLMEndpoint}/chat/completions`, {
@@ -202,8 +215,8 @@ SUB-RECIPES: If the user groups multiple steps into a named block (e.g., "Mornin
 // v1.2 P1: LOCAL LLM DAG MUTATION
 // ══════════════════════════════════════════════════════════════
 
-async function mutateViaLocalLLM(recipe, divergenceLog, directorsNote) {
-  const systemPrompt = `You are a DAG Mutation Engine. You will receive:
+async function mutateViaLocalLLM(recipe, divergenceLog, directorsNote, memories = []) {
+  let systemPrompt = `You are a DAG Mutation Engine. You will receive:
 1. A JSON Semantic Recipe (the current DAG)
 2. A divergence log (what went wrong during execution)
 3. A Director's Note (the human's fix instruction)
@@ -215,6 +228,9 @@ CRITICAL RULES:
 - You may modify action text, add new nodes (with new UUIDs), add ingredients, or modify conditions.
 - You may NOT delete nodes that are marked as plot_anchor: true.
 - Return ONLY valid JSON. No markdown, no explanation.`;
+
+  // v2.0 Phase 2: Inject episodic memories as global preferences
+  systemPrompt += buildMemoryPromptBlock(memories);
 
   const userMsg = `RECIPE:
 ${JSON.stringify(recipe, null, 2)}

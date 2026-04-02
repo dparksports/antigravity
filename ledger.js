@@ -36,6 +36,35 @@ export class Ledger {
         this._migrateLinearSnapshots(legacy);
       }
     }
+
+    // v2.0 P2: Episodic Memory — global Director preferences (cross-recipe RAG)
+    this._episodicMemories = loadFromStorage('episodic_memories') || [];
+  }
+
+  // ── v2.0: Episodic Memory (Global Director Preferences) ──
+
+  /**
+   * Save a Director's Note as a global episodic memory.
+   * Enforces FIFO max size to prevent LLM context window bloat.
+   */
+  saveMemory(noteText) {
+    const MAX_MEMORIES = 20;
+    this._episodicMemories.push({
+      text: noteText,
+      savedAt: new Date().toISOString(),
+    });
+    // FIFO: prune oldest if over limit
+    while (this._episodicMemories.length > MAX_MEMORIES) {
+      this._episodicMemories.shift();
+    }
+    saveToStorage('episodic_memories', this._episodicMemories);
+  }
+
+  /**
+   * Retrieve all episodic memories (for LLM prompt injection).
+   */
+  getMemories() {
+    return [...this._episodicMemories];
   }
 
   // ── Telemetry Events ──
