@@ -230,6 +230,27 @@
       <div id="local-llm-status" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 8px; display: none;"></div>
     </div>
     
+    <!-- Option 4: MCP Relay (P4) -->
+    <div style="background: var(--bg-elevated); padding: 16px; border-radius: 12px; border: 1px solid var(--edge-color); margin-top: 12px;">
+      <div style="font-weight: 600; margin-bottom: 8px;">
+        <span style="font-size: 1.1rem;">🌐</span> Option 4: MCP Relay (Real-World Tools)
+      </div>
+      <div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 10px;">
+        Connect to the Antigravity MCP Relay for live tool execution (email, Slack, files, etc.).
+        Run <code style="background: var(--bg-elevated); padding: 2px 6px; border-radius: 4px; font-size: 0.75rem;">cd packages/relay && npm install && npm start</code> first.
+      </div>
+      <input type="text" class="directors-note-input" id="mcp-relay-url" placeholder="ws://localhost:8080" value="ws://localhost:8080" style="min-height: auto; padding: 10px 12px; font-size: 0.85rem; margin-bottom: 10px;">
+      <div style="display: flex; gap: 8px;">
+        <button class="btn btn-secondary" id="btn-connect-relay" style="flex: 1; justify-content: center;">
+          🌐 Connect Relay
+        </button>
+        <button class="btn btn-ghost" id="btn-test-relay" style="justify-content: center;">
+          Ping
+        </button>
+      </div>
+      <div id="mcp-relay-status" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 8px; display: none;"></div>
+    </div>
+
     <button class="btn btn-ghost" id="btn-boot-heuristic" style="margin-top: 16px; font-size: 0.75rem;">
       Skip for now (Use Basic Heuristic Engine)
     </button>

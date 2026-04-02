@@ -1,0 +1,18 @@
+{
+  "name": "antigravity-relay",
+  "version": "0.1.0",
+  "description": "Localhost MCP Relay for the Antigravity Storyboard Engine",
+  "type": "module",
+  "bin": {
+    "antigravity-relay": "./server.js"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.16.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

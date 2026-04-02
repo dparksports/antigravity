@@ -387,6 +387,118 @@ function setupEngineBay() {
   document.getElementById('btn-boot-heuristic')?.addEventListener('click', () => {
     closeEngineBay();
   });
+
+  // ── v1.2.4 P4: MCP Relay Connection ──
+  document.getElementById('btn-connect-relay')?.addEventListener('click', () => {
+    const url = document.getElementById('mcp-relay-url')?.value?.trim();
+    const statusEl = document.getElementById('mcp-relay-status');
+    if (!url) return showToast('Enter a relay URL', 'warning');
+
+    statusEl.style.display = 'block';
+    statusEl.textContent = 'Connecting…';
+    statusEl.style.color = 'var(--text-muted)';
+
+    try {
+      // Close existing connection if any
+      if (window._mcpRelay) {
+        window._mcpRelay.close();
+        window._mcpRelay = null;
+      }
+
+      const ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        statusEl.textContent = '✓ WebSocket connected. Awaiting capabilities…';
+        statusEl.style.color = '#22c55e';
+        window._mcpRelay = ws;
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+
+          if (msg.type === 'capabilities') {
+            const tools = msg.tools || [];
+            const idempotentCount = tools.filter(t => t.idempotent).length;
+            const lockedCount = tools.filter(t => !t.idempotent).length;
+
+            statusEl.textContent = `✓ ${tools.length} tools loaded (${idempotentCount} safe, ${lockedCount} 🔒 locked)`;
+            statusEl.style.color = '#22c55e';
+
+            // Inject MCP tools into the Worker's system prompt
+            worker?.postMessage({
+              type: 'set_mcp_tools',
+              tools: tools,
+            });
+
+            // Store tools globally for renderer (idempotency badges)
+            window._mcpTools = tools;
+
+            showToast(`MCP Relay connected: ${tools.length} tools available`, 'success');
+            document.getElementById('setting-engine').textContent = `MCP Relay (${tools.length} tools)`;
+            closeEngineBay();
+          }
+
+          if (msg.type === 'tool_result') {
+            console.log('[MCP] Tool result:', msg);
+          }
+        } catch (e) {
+          console.error('[MCP] Parse error:', e);
+        }
+      };
+
+      ws.onerror = (err) => {
+        statusEl.textContent = '✕ WebSocket connection failed';
+        statusEl.style.color = '#ef4444';
+        showToast('MCP Relay connection failed. Is the relay running?', 'error');
+      };
+
+      ws.onclose = () => {
+        if (window._mcpRelay === ws) {
+          window._mcpRelay = null;
+          showToast('MCP Relay disconnected', 'warning');
+        }
+      };
+    } catch (e) {
+      statusEl.textContent = `✕ ${e.message}`;
+      statusEl.style.color = '#ef4444';
+    }
+  });
+
+  // P4: Ping relay health
+  document.getElementById('btn-test-relay')?.addEventListener('click', async () => {
+    const url = document.getElementById('mcp-relay-url')?.value?.trim();
+    const statusEl = document.getElementById('mcp-relay-status');
+    if (!url) return showToast('Enter a relay URL first', 'warning');
+
+    statusEl.style.display = 'block';
+    statusEl.textContent = 'Pinging…';
+    statusEl.style.color = 'var(--text-muted)';
+
+    try {
+      // Convert ws:// to http:// for REST ping
+      const httpUrl = url.replace(/^ws:/, 'http:').replace(/^wss:/, 'https:');
+      const resp = await fetch(`${httpUrl}/health`);
+      if (resp.ok) {
+        const data = await resp.json();
+        statusEl.textContent = `✓ Relay alive (uptime: ${data.uptime?.toFixed(0)}s)`;
+        statusEl.style.color = '#22c55e';
+
+        // Also fetch capabilities for preview
+        const capResp = await fetch(`${httpUrl}/capabilities`);
+        if (capResp.ok) {
+          const caps = await capResp.json();
+          statusEl.textContent += ` — ${caps.tools?.length || 0} tools registered`;
+        }
+      } else {
+        statusEl.textContent = `✕ HTTP ${resp.status}`;
+        statusEl.style.color = '#ef4444';
+      }
+    } catch (e) {
+      statusEl.textContent = `✕ ${e.message}`;
+      statusEl.style.color = '#ef4444';
+    }
+  });
 }
 
 function closeEngineBay() {

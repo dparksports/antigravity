@@ -22,12 +22,15 @@ let _engineMode = 'heuristic'; // 'heuristic' | 'local_llm'
 let _localLLMEndpoint = null;
 let _localLLMModel = 'llama3';
 
+// v1.2.4 P4: MCP Tool Registry (injected by IDE after relay handshake)
+let _mcpTools = [];
+
 // ══════════════════════════════════════════════════════════════
 // MESSAGE HANDLER
 // ══════════════════════════════════════════════════════════════
 
 self.onmessage = async function(e) {
-  const { type, text, engine, recipe, divergenceLog, directorsNote, endpoint, model } = e.data;
+  const { type, text, engine, recipe, divergenceLog, directorsNote, endpoint, model, tools } = e.data;
 
   // v1.2 P1: Configure BYOM engine
   if (type === 'set_engine') {
@@ -35,6 +38,18 @@ self.onmessage = async function(e) {
     _localLLMEndpoint = endpoint || null;
     _localLLMModel = model || 'llama3';
     self.postMessage({ type: 'hud', text: `> Engine set to: ${_engineMode}` });
+    return;
+  }
+
+  // v1.2.4 P4: Receive MCP tool capabilities from relay handshake
+  if (type === 'set_mcp_tools') {
+    _mcpTools = tools || [];
+    const idempotent = _mcpTools.filter(t => t.idempotent).length;
+    const locked = _mcpTools.filter(t => !t.idempotent).length;
+    self.postMessage({
+      type: 'hud',
+      text: `> MCP tools loaded: ${_mcpTools.length} total (${idempotent} safe, ${locked} 🔒 locked)`,
+    });
     return;
   }
 
@@ -100,13 +115,22 @@ self.onmessage = async function(e) {
 // ══════════════════════════════════════════════════════════════
 
 async function parseViaLocalLLM(text) {
-  const systemPrompt = `You are a Semantic Recipe Compiler. Given a natural language directive, extract a JSON object with these fields:
+  let systemPrompt = `You are a Semantic Recipe Compiler. Given a natural language directive, extract a JSON object with these fields:
 - motif: The overarching theme/constraint (string)
 - ingredients: Array of { id, type ("resource"|"constraint"|"preference"), definition }
 - script_nodes: Array of { id, action, origin_quote (exact substring from input), is_assumption (boolean), required_ingredients (string array), condition (null or { type: "if"|"else", condition: string }), plot_anchor (boolean) }
 - edges: Array of { source (node id), target (node id), label }
 
 Return ONLY valid JSON. No markdown, no explanation.`;
+
+  // P4: Inject MCP tool capabilities into the prompt
+  if (_mcpTools.length > 0) {
+    const toolList = _mcpTools.map(t =>
+      `- ${t.name}: ${t.description} [idempotent: ${t.idempotent}]${t.compensate_with ? ` [compensate: ${t.compensate_with}]` : ''}`
+    ).join('\n');
+
+    systemPrompt += `\n\nAVAILABLE MCP TOOLS:\n${toolList}\n\nIMPORTANT: When generating script_nodes, if an action maps to one of these tools, add a "mcp_tool" field with the tool name and an "idempotent" boolean field. Only map to tools listed above. If no tool matches, omit these fields.`;
+  }
 
   try {
     const resp = await fetch(`${_localLLMEndpoint}/chat/completions`, {
