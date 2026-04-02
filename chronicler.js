@@ -13,6 +13,7 @@
 // the cursor (node UUID) to IndexedDB and exits cleanly. No volatile Promises.
 
 import { uuid, sleep, topologicalSort, deepClone } from './utils.js';
+import { WorldSimulator } from './world-simulator.js'; // Static import (no hot-loop penalty)
 
 const HEARTBEAT_MS = 1500; // Per-node execution window
 
@@ -108,8 +109,32 @@ export class Chronicler {
         // Fall through to normal execution below.
       }
 
+      // ── P3: TEMPORAL FAST-FORWARD (Must run BEFORE Branch Pruning) ──
+      // If node has a temporal condition ("wait until 10 AM", "wait 30 minutes"),
+      // fast-forward time in discrete 5-minute ticks FIRST, so that
+      // evaluateCondition in the Branch Pruning block sees the correct time.
+      if (node.condition && node.condition.condition) {
+        const condStr = node.condition.condition.toLowerCase();
+        const timeMatch = condStr.match(/(?:wait|delay|pause|after|at)\s+(.+)/i);
+        if (timeMatch) {
+          const targetMinutes = WorldSimulator.parseTimeToMinutes(
+            timeMatch[1], this.world.state.time_minutes
+          );
+          if (targetMinutes !== null && this.world.state.time_minutes < targetMinutes) {
+            this._onStepStart?.(node, this._stepIndex);
+            const triggeredEvents = await this.world.advanceToTime(targetMinutes, (time, triggers) => {
+              if (triggers.length > 0) {
+                this._onDivergence?.({ action: `Scheduled trigger at ${time}` }, triggers[0]);
+              }
+            });
+            for (const evt of triggeredEvents) this.ledger.logEvent(evt);
+          }
+        }
+      }
+
       // ── BRANCH PRUNING (Patch #2, v1.0 fix) ──
-      // Uses lastIfConditionMet to correctly pair if/else branches.
+      // Because temporal fast-forward has already advanced time,
+      // evaluateCondition will now correctly return TRUE for temporal conditions.
       if (node.condition) {
         let shouldExecute = true;
 
@@ -141,30 +166,6 @@ export class Chronicler {
           this._onStepComplete?.(node, this._executionLog[this._executionLog.length - 1], this._stepIndex);
           this._stepIndex++;
           continue;
-        }
-      }
-
-      // ── P3: TEMPORAL FAST-FORWARD ──
-      // If node has a temporal condition ("wait until 10 AM"), fast-forward
-      // time in discrete 5-minute ticks, firing scheduled triggers at each step.
-      if (node.condition && node.condition.condition) {
-        const condStr = node.condition.condition.toLowerCase();
-        const timeMatch = condStr.match(/(?:wait\s+until|after|at)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/i);
-        if (timeMatch) {
-          const { WorldSimulator } = await import('./world-simulator.js');
-          const targetMinutes = WorldSimulator.parseTimeToMinutes(timeMatch[1]);
-          if (targetMinutes !== null && this.world.state.time_minutes < targetMinutes) {
-            this._onStepStart?.(node, this._stepIndex);
-            const triggeredEvents = await this.world.advanceToTime(targetMinutes, (time, triggers) => {
-              if (triggers.length > 0) {
-                this._onDivergence?.({ action: `Scheduled trigger at ${time}` }, triggers[0]);
-              }
-            });
-            // Log any scheduled triggers as telemetry
-            for (const evt of triggeredEvents) {
-              this.ledger.logEvent(evt);
-            }
-          }
         }
       }
 

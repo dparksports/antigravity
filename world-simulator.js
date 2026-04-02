@@ -127,11 +127,19 @@ export class WorldSimulator {
    * P3: Parse a time string to minutes-from-midnight.
    * Handles "10 AM", "10:00 AM", "2:30 PM", "14:30", etc.
    */
-  static parseTimeToMinutes(timeStr) {
+  static parseTimeToMinutes(timeStr, currentTimeMinutes = 0) {
     if (!timeStr) return null;
     const clean = timeStr.trim().toUpperCase();
 
-    // Try "HH:MM AM/PM" or "H AM/PM"
+    // 1. Check relative time ("30 minutes", "2 hours", "1 hr", "45 mins")
+    const relMatch = clean.match(/(\d+)\s*(MINUTES?|MINS?|HOURS?|HRS?)/);
+    if (relMatch) {
+      const amount = parseInt(relMatch[1], 10);
+      const isHour = relMatch[2].startsWith('HOUR') || relMatch[2].startsWith('HR');
+      return currentTimeMinutes + (isHour ? amount * 60 : amount);
+    }
+
+    // 2. Try "HH:MM AM/PM" or "H AM/PM"
     const ampmMatch = clean.match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)/);
     if (ampmMatch) {
       let h = parseInt(ampmMatch[1], 10);
@@ -141,7 +149,7 @@ export class WorldSimulator {
       return h * 60 + m;
     }
 
-    // Try 24h "HH:MM"
+    // 3. Try 24h "HH:MM"
     const h24Match = clean.match(/(\d{1,2}):(\d{2})/);
     if (h24Match) {
       return parseInt(h24Match[1], 10) * 60 + parseInt(h24Match[2], 10);
@@ -302,10 +310,10 @@ export class WorldSimulator {
       return state.bank_balance > 0;
     }
 
-    // P3: Check temporal conditions ("wait until 10 AM", "after noon")
-    const timeMatch = cond.match(/(?:wait\s+until|after|at)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/i);
+    // P3: Check temporal conditions ("wait until 10 AM", "wait 30 minutes", "after noon")
+    const timeMatch = cond.match(/(?:wait|delay|pause|after|at)\s+(.+)/i);
     if (timeMatch) {
-      const targetMinutes = WorldSimulator.parseTimeToMinutes(timeMatch[1]);
+      const targetMinutes = WorldSimulator.parseTimeToMinutes(timeMatch[1], state.time_minutes);
       if (targetMinutes !== null) {
         return state.time_minutes >= targetMinutes;
       }
