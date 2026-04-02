@@ -31,6 +31,7 @@ export class Chronicler {
     this._onAwaitingDirector = null; // P2: HITL callback
     this._onAwaitingDebug = null;    // v2.0: Breakpoint callback
     this._debugResolver = null;      // v2.0: Volatile debug Promise resolver
+    this._isStepping = false;        // v2.0: Step-over mode (pause after each node)
     this._executionLog = [];
     this._stepIndex = 0;
   }
@@ -176,7 +177,9 @@ export class Chronicler {
       // ── v2.0: VISUAL BREAKPOINT CHECK ──
       // Ephemeral session pause via volatile Promise (NOT a durable cursor).
       // If F5 is hit, the Promise evaporates and execution reverts to last checkpoint.
-      if (node.isBreakpoint) {
+      // Patch 4: Also triggers on _isStepping (step-over mode).
+      if (node.isBreakpoint || this._isStepping) {
+        this._isStepping = false; // Reset immediately — single-step only
         this._onStepStart?.(node, this._stepIndex);
         this._onAwaitingDebug?.(node, this.world.getState().context_bus);
 
@@ -426,12 +429,17 @@ export class Chronicler {
    * v2.0: Resume from a Visual Breakpoint.
    * Forcefully overwrites the ContextBus RAM and persists to IndexedDB
    * (Pre-Flight Trap #3: Amnesia Trap — prevents cache desync).
+   * @param {Object} newContextBus - The edited ContextBus JSON
+   * @param {boolean} stepOver - If true, pause again on the NEXT node (step-over mode)
    */
-  resumeDebug(newContextBus) {
+  resumeDebug(newContextBus, stepOver = false) {
     this.world.state.context_bus = newContextBus;
     // Force the DurableCache to flush this manual edit to disk
     saveToStorage('world_state', this.world.state);
     this.world._notify?.(); // Update UI subscribers
+
+    // Patch 4: Step-over mode — pause again on the very next node
+    this._isStepping = stepOver;
 
     if (this._debugResolver) {
       this._debugResolver();
@@ -450,6 +458,12 @@ export class Chronicler {
   cancel() {
     this._isRunning = false;
     this._isPaused = false;
+    // Patch 1: Unblock suspended debug loops (Zombie Promise fix)
+    if (this._debugResolver) {
+      this._debugResolver();
+      this._debugResolver = null;
+    }
+    this._isStepping = false;
     // P2: Clear any durable cursor on explicit cancel
     this.ledger.clearExecutionCursor();
   }

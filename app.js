@@ -1642,11 +1642,33 @@ function setupDebuggerEvents() {
 
     if (errorEl) errorEl.textContent = '';
 
-    // Resume execution with the edited ContextBus
-    chronicler.resumeDebug(parsed);
+    // Resume execution with the edited ContextBus (Step Over — pause on next node)
+    chronicler.resumeDebug(parsed, true); // stepOver = true
     closeDebugger();
     renderer.setExecuting(null);
-    showToast('▶ Stepping forward…', 'success', 1500);
+    showToast('▶ Step Over — pausing on next node…', 'success', 1500);
+  });
+
+  // Patch 4: Resume All (⏩) — blast through remaining DAG at full speed
+  document.getElementById('btn-debugger-resume')?.addEventListener('click', () => {
+    const raw = jsonEl?.value || '{}';
+
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      if (errorEl) errorEl.textContent = `⚠ JSON Syntax Error: ${err.message}`;
+      showToast('Invalid JSON — fix before resuming', 'error');
+      return;
+    }
+
+    if (errorEl) errorEl.textContent = '';
+
+    // Resume without step-over (full speed)
+    chronicler.resumeDebug(parsed, false); // stepOver = false
+    closeDebugger();
+    renderer.setExecuting(null);
+    showToast('⏩ Resuming full execution…', 'success', 1500);
   });
 
   // Close button (×)
@@ -1678,6 +1700,15 @@ function setupDebuggerEvents() {
     }
 
     showToast(`Cleared ${count} breakpoint${count !== 1 ? 's' : ''}`, 'success', 2000);
+
+    // Patch 3: Auto-resume if currently suspended at a breakpoint
+    if (currentMode === MODES.DEBUGGER && chronicler._debugResolver) {
+      chronicler.resumeDebug(world.getState().context_bus, false);
+      document.getElementById('debugger-panel')?.classList.remove('open');
+      setMode(MODES.STUDIO);
+      renderer.setExecuting(null);
+      showToast('▶ Resuming execution…', 'success', 1500);
+    }
   });
 
   // Escape key closes debugger panel

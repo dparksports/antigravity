@@ -308,7 +308,8 @@ export class DAGRenderer {
         group: 'nodes',
         data: {
           id: node.id,
-          label: (node.mcp_tool && node.idempotent === false ? '🔒 ' : '') + this._truncateLabel(node.action),
+          // Patch 2: Hydrate 🛑 prefix on re-render so breakpoints survive undo/redo/jump
+          label: (node.isBreakpoint ? '🛑 ' : '') + (node.mcp_tool && node.idempotent === false ? '🔒 ' : '') + this._truncateLabel(node.action),
           fullAction: node.action,
           originQuote: node.origin_quote,
           isAssumption: node.is_assumption,
@@ -322,6 +323,8 @@ export class DAGRenderer {
           isLocked: node.mcp_tool && node.idempotent === false ? true : false,
           // P6: Compound node parent reference
           parent: node.sub_recipe_id || undefined,
+          // v2.0: Breakpoint state (survives re-render)
+          isBreakpoint: !!node.isBreakpoint,
         }
       });
     }
