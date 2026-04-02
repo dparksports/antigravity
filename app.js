@@ -97,6 +97,38 @@ document.addEventListener('DOMContentLoaded', async () => {
     loadDemoNarrative();
   }
 
+  // v1.2 P2: Check for suspended execution (HITL checkpoint)
+  const suspendedCursor = ledger.loadExecutionCursor();
+  if (suspendedCursor) {
+    showToast('⏸ Suspended execution detected — resuming checkpoint', 'warning', 5000);
+    updateHUD('> Durable checkpoint detected. Restoring execution context…');
+
+    // Restore world state from the checkpoint
+    const savedState = suspendedCursor.worldState;
+    if (savedState) {
+      for (const [key, value] of Object.entries(savedState)) {
+        world.mutate(key, value, 'checkpoint_restore');
+      }
+    }
+
+    // Restore the recipe and render the DAG
+    if (suspendedCursor.recipe) {
+      currentRecipe = suspendedCursor.recipe;
+      renderer.render(currentRecipe);
+      updateInspector(currentRecipe);
+      editor.setText(rebuildNarrativeText(currentRecipe));
+    }
+
+    // Open Interrogator with the divergence context
+    setTimeout(() => {
+      const node = currentRecipe?.script_nodes?.find(n => n.id === suspendedCursor.nodeId);
+      const evt = suspendedCursor.divergenceEvent;
+      if (node && evt) {
+        chronicler._onAwaitingDirector?.(node, evt);
+      }
+    }, 1000);
+  }
+
   // Setup event listeners
   setupTopBarEvents();
   setupCanvasEvents();
@@ -175,6 +207,42 @@ async function initModules() {
     showToast('Execution complete — review the timeline', 'success');
     // Short delay before showing scrubber so user sees the final state
     setTimeout(() => renderScrubber(log), 800);
+  });
+
+  // P2: HITL Checkpoint — execution suspended, awaiting Director input
+  chronicler.onAwaitingDirector((node, evt) => {
+    renderer.setExecuting(null);
+    hideExecutionProgress();
+
+    // Show persistent amber notification
+    showToast('⏸ Execution paused — Director input required', 'warning', 0);
+    updateHUD(`> AWAITING DIRECTOR: ${node.action}`);
+    updateStage(4); // Jump to Interrogator stage
+
+    // Pre-populate and open the Interrogator
+    const defenseEl = document.getElementById('interrogator-defense');
+    if (defenseEl) {
+      defenseEl.innerHTML = `
+        <div style="background: var(--bg-elevated); padding: 16px; border-radius: 8px; margin-bottom: 12px; border-left: 3px solid #f59e0b;">
+          <div style="font-weight: 600; color: #f59e0b; margin-bottom: 8px;">⏸ Execution Suspended</div>
+          <div style="font-size: 0.9rem; color: var(--text-trailer); margin-bottom: 8px;">
+            <strong>Blocked Step:</strong> ${escapeHtml(node.action)}
+          </div>
+          <div style="font-size: 0.85rem; color: var(--text-muted);">
+            ${escapeHtml(evt.causal_defense || 'A hard constraint was hit. Provide a Director\'s Note to unblock.')}
+          </div>
+          <div style="font-size: 0.75rem; color: var(--text-dimmed); margin-top: 8px;">
+            This checkpoint is durable — you can close the browser and return later.
+          </div>
+        </div>
+      `;
+    }
+
+    // Store context for the resume handler
+    window._awaitingDirectorContext = { node, evt };
+
+    // Open the Interrogator modal
+    document.getElementById('interrogator-modal')?.classList.add('active');
   });
 
   // Scrubber
@@ -391,7 +459,35 @@ function handleWorkerMessage(e) {
     if (recipe) {
       const mutatedRecipe = recipe;
 
-      // Generate Retroactive Diff using Shadow Simulation (Trap #3 fix)
+      // P2: Check if this mutation is from a HITL resume
+      if (window._pendingResumeNodeId) {
+        const resumeNodeId = window._pendingResumeNodeId;
+        window._pendingResumeNodeId = null;
+
+        // Apply the mutated recipe directly and resume execution
+        currentRecipe = mutatedRecipe;
+        renderer.render(currentRecipe);
+        updateInspector(currentRecipe);
+        ledger.snapshot(currentRecipe, 'HITL Resume: Director\'s Note applied');
+
+        showToast('DAG mutated — resuming execution from checkpoint', 'success', 3000);
+        updateHUD(`> Resuming execution from node ${resumeNodeId}…`);
+
+        // Reset world and re-execute with fast-forward
+        setMode(MODES.STUDIO);
+        updateStage(3);
+        renderChaosDeck();
+        showExecutionProgress();
+
+        // Resume from the checkpoint node UUID
+        setTimeout(async () => {
+          await chronicler.execute(currentRecipe, resumeNodeId);
+        }, 500);
+
+        return;
+      }
+
+      // Standard mutation flow: Generate Retroactive Diff
       const diff = continuity.generateRetroactiveDiff(
         originalRecipe || currentRecipe,
         mutatedRecipe,
@@ -723,16 +819,32 @@ function handleScrubberNodeClick(data, side) {
 function handleDirectorsNote({ nodeId, note, planned, actual }) {
   if (!currentRecipe) return;
 
+  // P2: Check if this is a resume from a durable HITL checkpoint
+  const isResumeFromCheckpoint = window._awaitingDirectorContext &&
+    window._awaitingDirectorContext.node.id === nodeId;
+
   // Dispatch mutation to the Worker (Fix #2: UUID-preserving mutation)
-  // The worker's mutateDag function will preserve all existing UUIDs.
   worker.postMessage({
     type: 'mutate_dag',
     recipe: currentRecipe,
-    divergenceLog: actual, // The telemetry event with matched_step_id
+    divergenceLog: actual,
     directorsNote: note,
   });
 
-  showToast('Processing Director\'s Note…', 'info', 2000);
+  if (isResumeFromCheckpoint) {
+    // P2: Clear the durable cursor — the Director has responded
+    ledger.clearExecutionCursor();
+    window._awaitingDirectorContext = null;
+
+    // The mutation_result handler will receive the mutated recipe.
+    // We need to resume execution from the blocked node after mutation.
+    window._pendingResumeNodeId = nodeId;
+
+    showToast('Director\'s Note accepted — engine will resume after mutation', 'success', 3000);
+    updateHUD('> Processing Director\'s Note. Engine will resume from checkpoint…');
+  } else {
+    showToast('Processing Director\'s Note…', 'info', 2000);
+  }
 }
 
 // ══════════════════════════════════════════════════════════════

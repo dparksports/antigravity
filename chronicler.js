@@ -6,6 +6,10 @@
 // TRAP #1 FIX (Velocity vs. Chaos): The Heartbeat.
 // 1500ms artificial latency between each node gives the Director
 // a human-scale window to inject Chaos Deck mutations mid-flight.
+//
+// v1.2 P2: Durable HITL Checkpointing.
+// When a hard constraint causes AWAITING_DIRECTOR, the engine serializes
+// the cursor (node UUID) to IndexedDB and exits cleanly. No volatile Promises.
 
 import { uuid, sleep, topologicalSort } from './utils.js';
 
@@ -21,6 +25,7 @@ export class Chronicler {
     this._onStepComplete = null;
     this._onDivergence = null;
     this._onComplete = null;
+    this._onAwaitingDirector = null; // P2: HITL callback
     this._executionLog = [];
     this._stepIndex = 0;
   }
@@ -29,6 +34,7 @@ export class Chronicler {
   onStepComplete(cb) { this._onStepComplete = cb; }
   onDivergence(cb) { this._onDivergence = cb; }
   onComplete(cb) { this._onComplete = cb; }
+  onAwaitingDirector(cb) { this._onAwaitingDirector = cb; } // P2
 
   get isRunning() { return this._isRunning; }
   get isPaused() { return this._isPaused; }
@@ -38,8 +44,10 @@ export class Chronicler {
   /**
    * Execute the DAG against the world simulator.
    * Each step has a 1500ms heartbeat window (Trap #1 fix).
+   * @param {Object} recipe - The Semantic Recipe
+   * @param {string|null} resumeFromNodeId - P2: UUID of node to resume from (skip prior nodes)
    */
-  async execute(recipe) {
+  async execute(recipe, resumeFromNodeId = null) {
     this._isRunning = true;
     this._isPaused = false;
     this._executionLog = [];
@@ -51,6 +59,9 @@ export class Chronicler {
     // Get topological execution order
     const order = topologicalSort(nodes, edges);
     let lastIfConditionMet = true; // Track if/else state for branch pruning
+
+    // P2: If resuming, find the resume point by UUID
+    let hasReachedResumePoint = !resumeFromNodeId; // true if no resume needed
 
     for (const nodeId of order) {
       // Check if execution was cancelled
@@ -65,23 +76,48 @@ export class Chronicler {
       const node = nodes.find(n => n.id === nodeId);
       if (!node) continue;
 
+      // P2: Fast-forward past already-executed nodes when resuming
+      if (!hasReachedResumePoint) {
+        if (node.id === resumeFromNodeId) {
+          hasReachedResumePoint = true;
+          // This is the node we paused on — re-execute it with fresh state
+        } else {
+          // Rapidly log as "replayed" without heartbeat delay
+          this._executionLog.push({
+            id: uuid(),
+            step_index: this._stepIndex,
+            action_taken: `REPLAYED: ${node.action}`,
+            planned_action: node.action,
+            matched_step_id: node.id,
+            divergence_flag: false,
+            execution_status: 'replayed',
+            causal_defense: null,
+            world_state_before: structuredClone(this.world.getState()),
+            world_state_after: structuredClone(this.world.getState()),
+            timestamp: new Date().toISOString(),
+            origin_quote: node.origin_quote,
+            is_assumption: node.is_assumption,
+          });
+          this._onStepComplete?.(node, this._executionLog[this._executionLog.length - 1], this._stepIndex);
+          this._stepIndex++;
+          continue;
+        }
+      }
+
       // ── BRANCH PRUNING (Patch #2, v1.0 fix) ──
-      // Evaluate conditional branches BEFORE the heartbeat.
       // Uses lastIfConditionMet to correctly pair if/else branches.
       if (node.condition) {
         let shouldExecute = true;
 
         if (node.condition.type === 'if') {
           const conditionMet = this.world.evaluateCondition(node.condition);
-          lastIfConditionMet = conditionMet; // Save for subsequent 'else'
+          lastIfConditionMet = conditionMet;
           shouldExecute = conditionMet;
         } else if (node.condition.type === 'else') {
-          // 'else' ONLY executes if the preceding 'if' failed
           shouldExecute = !lastIfConditionMet;
         }
 
         if (!shouldExecute) {
-          // Branch not taken — log as bypassed (NOT a divergence)
           this._executionLog.push({
             id: uuid(),
             step_index: this._stepIndex,
@@ -105,24 +141,17 @@ export class Chronicler {
       }
 
       // ── HEARTBEAT START ──
-      // Signal UI to pulse this node on the canvas
       this._onStepStart?.(node, this._stepIndex);
 
       // ── THE 1500ms HEARTBEAT WINDOW ──
-      // During this window, the Director can inject Chaos Deck mutations
-      // into world-simulator.js. The world state will have changed by
-      // the time we evaluate on the other side of this await.
       await sleep(HEARTBEAT_MS);
 
-      // Check cancellation after the heartbeat
       if (!this._isRunning) break;
 
       // ── SNAPSHOT world state BEFORE evaluation ──
-      // Trap #3 fix: Save structuredClone for Shadow Simulation
       const worldSnapshotBeforeEval = structuredClone(this.world.getState());
 
       // Evaluate action against CURRENT world state
-      // (may have been mutated by Chaos Deck during the heartbeat)
       const evaluation = this.world.evaluateAction(node.action, node.required_ingredients);
 
       // Determine if divergence occurred
@@ -134,12 +163,53 @@ export class Chronicler {
       if (divergenceFlag) {
         executionStatus = 'skipped';
 
-        // Build the causal defense based on the divergence type
         switch (evaluation.suggestedDivergence) {
           case 'budget_exhausted':
             actionTaken = `DIVERTED: Skipped "${node.action}" — budget constraint active`;
             causalDefense = `The motif requires respecting the budget constraint. Current balance: $${this.world.getState().bank_balance}. The action was skipped to prevent overspending.`;
-            break;
+
+            // ── P2: DURABLE HITL CHECKPOINT ──
+            // Budget exhaustion is a hard constraint that requires Director input.
+            // Serialize the cursor (node UUID) to IndexedDB and EXIT the loop.
+            executionStatus = 'awaiting_director';
+            actionTaken = `AWAITING DIRECTOR: "${node.action}" — budget exhausted ($${this.world.getState().bank_balance})`;
+
+            const awaitingEvent = {
+              id: uuid(),
+              step_index: this._stepIndex,
+              action_taken: actionTaken,
+              planned_action: node.action,
+              matched_step_id: node.id,
+              divergence_flag: true,
+              execution_status: 'awaiting_director',
+              causal_defense: causalDefense,
+              world_state_before: worldSnapshotBeforeEval,
+              world_state_after: structuredClone(this.world.getState()),
+              timestamp: new Date().toISOString(),
+              origin_quote: node.origin_quote,
+              is_assumption: node.is_assumption,
+            };
+
+            this._executionLog.push(awaitingEvent);
+            this.ledger.logEvent(awaitingEvent);
+
+            // Save durable cursor — uses node UUID, not index
+            this.ledger.saveExecutionCursor({
+              nodeId: node.id,
+              recipe: recipe,
+              worldState: this.world.getState(),
+              executionLog: this._executionLog,
+              divergenceEvent: awaitingEvent,
+            });
+
+            this._onStepComplete?.(node, awaitingEvent, this._stepIndex);
+            this._onDivergence?.(node, awaitingEvent);
+            this._onAwaitingDirector?.(node, awaitingEvent);
+
+            // EXIT the execution loop entirely — no volatile Promise
+            this._isRunning = false;
+            return; // Clean exit. Resume via execute(recipe, nodeId)
+
           case 'sleep_protection':
             actionTaken = `DEFERRED: "${node.action}" — sleep protection active`;
             causalDefense = `The motif explicitly says to protect sleep. Notifications are muted. This alert was deferred until the user wakes naturally.`;
@@ -168,7 +238,7 @@ export class Chronicler {
         planned_action: node.action,
         matched_step_id: node.id,
         divergence_flag: divergenceFlag,
-        execution_status: executionStatus, // 'executed' | 'skipped' | 'deferred' | 'queued'
+        execution_status: executionStatus,
         causal_defense: causalDefense,
         world_state_before: worldSnapshotBeforeEval,
         world_state_after: structuredClone(this.world.getState()),
@@ -222,5 +292,7 @@ export class Chronicler {
   cancel() {
     this._isRunning = false;
     this._isPaused = false;
+    // P2: Clear any durable cursor on explicit cancel
+    this.ledger.clearExecutionCursor();
   }
 }

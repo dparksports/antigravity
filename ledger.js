@@ -1,12 +1,13 @@
 // ── ledger.js ── Telemetry Ledger + Time-Travel ──
-// Uses localStorage as a simple Key-Value store for telemetry events
+// Uses DurableCache as a Write-Behind KV store for telemetry events
 // and DAG revision history. Enables Time-Travel (undo/redo) on mutations.
+// v1.2 P2: Supports durable execution cursors for HITL checkpointing.
 
-import { uuid, deepClone, saveToStorage, loadFromStorage } from './utils.js';
+import { uuid, deepClone, saveToStorage, loadFromStorage, removeFromStorage } from './utils.js';
 
 export class Ledger {
   constructor() {
-    // PATCH #4: Load from localStorage to survive F5 refresh
+    // PATCH #4: Load from DurableCache to survive F5 refresh
     this._events = loadFromStorage('telemetry_events') || [];
     this._snapshots = loadFromStorage('dag_snapshots') || [];
     this._snapshotIndex = this._snapshots.length > 0 ? this._snapshots.length - 1 : -1;
@@ -100,4 +101,36 @@ export class Ledger {
   get canRedo() { return this._snapshotIndex < this._snapshots.length - 1; }
   get snapshotCount() { return this._snapshots.length; }
   get currentIndex() { return this._snapshotIndex; }
+
+  // ── v1.2 P2: Durable Execution Cursor (HITL Checkpointing) ──
+
+  /**
+   * Save execution cursor when engine pauses for Director input.
+   * Uses node UUID (not index) to survive DAG topology changes.
+   */
+  saveExecutionCursor(cursor) {
+    saveToStorage('execution_cursor', {
+      nodeId: cursor.nodeId,
+      recipe: deepClone(cursor.recipe),
+      worldState: deepClone(cursor.worldState),
+      executionLog: deepClone(cursor.executionLog),
+      divergenceEvent: deepClone(cursor.divergenceEvent),
+      savedAt: new Date().toISOString(),
+    });
+  }
+
+  /** Load a previously saved execution cursor (returns null if none). */
+  loadExecutionCursor() {
+    return loadFromStorage('execution_cursor');
+  }
+
+  /** Clear the execution cursor (after successful resume or cancel). */
+  clearExecutionCursor() {
+    removeFromStorage('execution_cursor');
+  }
+
+  /** Check if there's a suspended execution waiting for the Director. */
+  get hasSuspendedExecution() {
+    return !!loadFromStorage('execution_cursor');
+  }
 }

@@ -51,6 +51,7 @@ export class DualTrackScrubber {
           connectorType = actual.execution_status === 'skipped' ? 'skipped' :
                           actual.execution_status === 'deferred' ? 'deferred' :
                           actual.execution_status === 'queued' ? 'queued' :
+                          actual.execution_status === 'awaiting_director' ? 'awaiting_director' :
                           'divergent';
         } else if (actual.execution_status === 'bypassed') {
           connectorType = 'bypassed';
@@ -154,11 +155,21 @@ export class DualTrackScrubber {
       node.style.opacity = '0.5';
       node.style.borderStyle = 'dashed';
     }
+    if (options.status === 'awaiting_director') {
+      node.style.borderColor = '#f59e0b';
+      node.style.animation = 'boot-pulse 2s ease-in-out infinite';
+    }
+    if (options.status === 'replayed') {
+      node.style.opacity = '0.4';
+      node.style.borderStyle = 'dotted';
+    }
     if (options.isAssumption) node.style.borderLeftColor = 'var(--assumption-glow)';
 
     // Status icon
     const icon = options.status === 'executed' ? '✓' :
                  options.status === 'bypassed' ? '⤸' :
+                 options.status === 'awaiting_director' ? '⏸' :
+                 options.status === 'replayed' ? '⏩' :
                  options.status === 'skipped' ? '✕' :
                  options.status === 'deferred' ? '⏸' :
                  options.status === 'queued' ? '⏳' :
@@ -240,6 +251,9 @@ export class DualTrackScrubber {
         connector.appendChild(btn);
         break;
       }
+      case 'awaiting_director':
+        connector.innerHTML = '<span class="connector-icon" style="color: #f59e0b; animation: boot-pulse 2s ease-in-out infinite;">⏸</span>';
+        break;
       case 'bypassed':
         connector.innerHTML = '<span class="connector-icon" style="color: var(--text-muted); opacity: 0.5;">⤸</span>';
         break;
