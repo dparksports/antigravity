@@ -129,7 +129,19 @@ Return ONLY valid JSON. No markdown, no explanation.`;
       `- ${t.name}: ${t.description} [idempotent: ${t.idempotent}]${t.compensate_with ? ` [compensate: ${t.compensate_with}]` : ''}`
     ).join('\n');
 
-    systemPrompt += `\n\nAVAILABLE MCP TOOLS:\n${toolList}\n\nIMPORTANT: When generating script_nodes, if an action maps to one of these tools, add a "mcp_tool" field with the tool name and an "idempotent" boolean field. Only map to tools listed above. If no tool matches, omit these fields.`;
+    systemPrompt += `\n\nAVAILABLE MCP TOOLS:\n${toolList}\n\nIMPORTANT: When generating script_nodes, if an action maps to one of these tools, add these fields:
+- "mcp_tool": the exact tool name from the list above
+- "idempotent": boolean matching the tool's idempotent flag
+- "parameters": object matching the tool's parameter schema
+Only map to tools listed above. If no tool matches, omit these fields.
+
+DATA FLOW: To pass data between tool nodes, use double curly brace templates in parameters referencing the source node's UUID:
+  Example: { "body": "{{source_node_id.output.file_content}}" }
+The engine will hydrate these templates from the ContextBus at execution time.
+
+SUB-RECIPES: If the user groups multiple steps into a named block (e.g., "Morning Routine: ..."), add:
+- A "sub_recipes" array at the recipe root: [{ "id": "uuid", "name": "Morning Routine" }]
+- A "sub_recipe_id" field on each child node pointing to the sub-recipe's UUID`;
   }
 
   try {

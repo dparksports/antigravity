@@ -20,7 +20,16 @@ export function simulateTimeline(recipe) {
       cumulative_time_sec: cumulativeTime,
       is_assumption: node.is_assumption,
       condition: node.condition,
+      sub_recipe_id: node.sub_recipe_id || null,
     });
+  }
+
+  // P6: Bubble up sub-recipe totals
+  const subRecipes = recipe.sub_recipes || [];
+  for (const sr of subRecipes) {
+    const childEntries = timeline.filter(t => t.sub_recipe_id === sr.id);
+    sr.total_time = childEntries.reduce((sum, t) => sum + t.estimated_duration_sec, 0);
+    // Cost is computed in detectConflicts and injected separately
   }
 
   return timeline;
@@ -109,6 +118,17 @@ export function detectConflicts(recipe, worldSimulator = null) {
         severity: 'assumption'
       });
     }
+  }
+
+  // P6: Bubble up sub-recipe costs
+  const subRecipes = recipe.sub_recipes || [];
+  for (const sr of subRecipes) {
+    const childNodes = recipe.script_nodes.filter(n => n.sub_recipe_id === sr.id);
+    sr.total_cost = childNodes.reduce((sum, n) => {
+      return sum + (worldSimulator
+        ? (worldSimulator.evaluateActionAgainstState(n.action, worldSimulator.getState(), recipe.ingredients).cost || 0)
+        : estimateActionCost(n));
+    }, 0);
   }
 
   return conflicts;

@@ -22,6 +22,7 @@ const DEFAULT_WORLD = {
   notifications_muted: true,
   weather: 'clear',
   mood: 'rested',
+  context_bus: {},  // P6: Scoped data flow between MCP tool nodes (persisted)
 };
 
 // P3: Scheduled triggers keyed by time_minutes

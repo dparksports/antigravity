@@ -1406,49 +1406,63 @@ function handleTemporalParadox(targetId, blockerSnapshot) {
     );
 
     if (confirmed) {
-      // Execute all compensating transactions
+      // ── Gap 2 Fix: Extract historical API data for compensating tools ──
       let pending = toolNames.filter(t => t.compensate).length;
+      let hasFailures = false;
+      const originalHandler = window._mcpRelay.onmessage;
 
       for (const t of toolNames) {
         if (!t.compensate) continue;
+
+        // Fetch the original execution event to get the real API response data
+        const historicalEvents = ledger.getEventsForNode(t.nodeId);
+        const lastExec = historicalEvents.find(e => e.tool_result);
+        const originalData = lastExec?.tool_result?.data || {};
 
         window._mcpRelay.send(JSON.stringify({
           type: 'execute_tool',
           tool: t.compensate,
           request_id: uuid(),
-          parameters: { source_node: t.nodeId },
+          parameters: originalData, // e.g., { transaction_id: "txn_123" }
         }));
       }
 
-      // Listen for results
-      const originalHandler = window._mcpRelay.onmessage;
+      // ── Gap 2 Fix: Decrement pending on BOTH success and failure ──
       window._mcpRelay.onmessage = (event) => {
         const msg = JSON.parse(event.data);
-        if (msg.type === 'tool_result' && msg.success) {
+        if (msg.type === 'tool_result') {
           pending--;
-          showToast(`Compensating action complete: ${msg.tool}`, 'success');
 
-          if (pending <= 0) {
-            // All compensations successful — unlock and jump
-            for (const nodeId of lockedNodes) {
-              ledger.unlockNode(nodeId);
-            }
-
-            const recipe = ledger.jumpTo(targetId);
-            if (recipe) {
-              currentRecipe = recipe;
-              renderer.render(recipe);
-              updateInspector(recipe);
-              editor.setText(rebuildNarrativeText(recipe));
-              updateUndoRedoButtons();
-              showToast('Timeline unlocked — jumped to snapshot', 'success');
-            }
-
-            window._mcpRelay.onmessage = originalHandler;
+          if (msg.success) {
+            showToast(`Compensating action complete: ${msg.tool}`, 'success');
+          } else {
+            showToast(`Compensating action failed: ${msg.error}`, 'error');
+            hasFailures = true;
           }
-        } else if (msg.type === 'tool_result' && !msg.success) {
-          showToast(`Compensating action failed: ${msg.error}`, 'error');
-          window._mcpRelay.onmessage = originalHandler;
+
+          // ONLY restore handler when ALL pending requests have resolved
+          if (pending <= 0) {
+            window._mcpRelay.onmessage = originalHandler;
+
+            if (!hasFailures) {
+              // All compensations successful — unlock and jump
+              for (const nodeId of lockedNodes) {
+                ledger.unlockNode(nodeId);
+              }
+
+              const recipe = ledger.jumpTo(targetId);
+              if (recipe) {
+                currentRecipe = recipe;
+                renderer.render(recipe);
+                updateInspector(recipe);
+                editor.setText(rebuildNarrativeText(recipe));
+                updateUndoRedoButtons();
+                showToast('Timeline unlocked — jumped to snapshot', 'success');
+              }
+            } else {
+              showToast('Some compensations failed. Timeline remains locked.', 'error');
+            }
+          }
         } else {
           // Pass through other messages
           originalHandler?.(event);

@@ -129,6 +129,23 @@ export class DAGRenderer {
           'background-color': 'rgba(239, 68, 68, 0.08)',
         }
       },
+      // P6: Sub-Recipe compound parent node
+      {
+        selector: 'node[?isSubRecipe]',
+        style: {
+          'background-color': 'rgba(99, 102, 241, 0.06)',
+          'border-color': '#6366f1',
+          'border-width': 2,
+          'border-style': 'dashed',
+          'shape': 'roundrectangle',
+          'padding': '24px',
+          'text-valign': 'top',
+          'text-halign': 'center',
+          'font-weight': 'bold',
+          'font-size': '11px',
+          'color': '#818cf8',
+        }
+      },
 
       // ── Edges ──
       {
@@ -249,7 +266,24 @@ export class DAGRenderer {
 
     const elements = [];
 
-    // Add nodes
+    // ── P6 PASS 1: Sub-Recipe compound parent nodes (MUST be added FIRST) ──
+    // Cytoscape requires parent nodes to exist before children reference them.
+    const subRecipes = (recipe.sub_recipes || []);
+    for (const sr of subRecipes) {
+      elements.push({
+        group: 'nodes',
+        data: {
+          id: sr.id,
+          label: `📦 ${sr.name || 'Sub-Recipe'}`,
+          isSubRecipe: true,
+          // P6: Bubble up costs from children for badge display
+          totalCost: sr.total_cost || 0,
+          totalTime: sr.total_time || 0,
+        }
+      });
+    }
+
+    // ── P6 PASS 2: Regular script nodes (may reference parent sub-recipe) ──
     for (const node of recipe.script_nodes) {
       elements.push({
         group: 'nodes',
@@ -267,6 +301,8 @@ export class DAGRenderer {
           // P5: MCP tool mapping and idempotency
           mcpTool: node.mcp_tool || null,
           isLocked: node.mcp_tool && node.idempotent === false ? true : false,
+          // P6: Compound node parent reference
+          parent: node.sub_recipe_id || undefined,
         }
       });
     }
@@ -298,6 +334,21 @@ export class DAGRenderer {
       animationDuration: 500,
       fit: true,
     }).run();
+
+    // ── P6: Initialize expand-collapse for compound Sub-Recipe nodes ──
+    if (subRecipes.length > 0 && typeof this.cy.expandCollapse === 'function') {
+      this.cy.expandCollapse({
+        layoutBy: {
+          name: 'dagre',
+          rankDir: 'TB',
+          animate: true,
+          animationDuration: 300,
+        },
+        fisheye: false,
+        animate: true,
+        undoable: false,
+      });
+    }
 
     // Staggered entry animation
     if (this._animateEntries) {

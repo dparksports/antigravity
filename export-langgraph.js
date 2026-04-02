@@ -98,6 +98,87 @@ export function compileToLangGraph(recipe) {
     lines.push('');
   }
 
+  // ── P6: Sub-Recipe Subgraphs ──
+  const subRecipes = recipe.sub_recipes || [];
+  const subRecipeChildIds = new Set();
+  if (subRecipes.length > 0) {
+    lines.push('# ══ Sub-Recipe Subgraphs (P6: Isolated StateGraphs) ══');
+    lines.push('');
+
+    for (const sr of subRecipes) {
+      const srName = sanitizePythonName(sr.name || 'sub_recipe');
+      const childNodes = recipe.script_nodes.filter(n => n.sub_recipe_id === sr.id);
+      const childIds = new Set(childNodes.map(n => n.id));
+      childNodes.forEach(n => subRecipeChildIds.add(n.id));
+
+      // Scoped state for sub-recipe
+      const srStateName = `${srName}_state`.replace(/__+/g, '_');
+      lines.push(`class ${capitalize(srStateName)}(TypedDict):`);
+      lines.push(`${indent}"""Scoped state for sub-recipe: ${sr.name || 'unnamed'}."""`);
+      lines.push(`${indent}execution_log: List[str]`);
+      lines.push(`${indent}current_step: int`);
+      // Add sub-recipe specific ingredients
+      for (const node of childNodes) {
+        if (node.required_ingredients) {
+          for (const ingId of node.required_ingredients) {
+            const ing = recipe.ingredients.find(i => i.id === ingId);
+            if (ing) {
+              const fieldName = sanitizePythonName(ing.definition);
+              lines.push(`${indent}${fieldName}: Optional[str]`);
+            }
+          }
+        }
+      }
+      lines.push('');
+      lines.push('');
+
+      // Sub-recipe build function
+      lines.push(`def build_${srName}_subgraph():`);
+      lines.push(`${indent}"""Build isolated subgraph for: ${sr.name || 'unnamed'}"""`);
+      lines.push(`${indent}sub_wf = StateGraph(${capitalize(srStateName)})`);
+      lines.push('');
+
+      for (const node of childNodes) {
+        const funcName = sanitizePythonName(node.action);
+        lines.push(`${indent}sub_wf.add_node("${funcName}", ${funcName})`);
+      }
+      lines.push('');
+
+      // Entry point
+      if (childNodes.length > 0) {
+        lines.push(`${indent}sub_wf.set_entry_point("${sanitizePythonName(childNodes[0].action)}")`);
+      }
+
+      // Internal edges
+      const internalEdges = (recipe.edges || []).filter(e => childIds.has(e.source) && childIds.has(e.target));
+      if (internalEdges.length > 0) {
+        for (const edge of internalEdges) {
+          const sn = recipe.script_nodes.find(n => n.id === edge.source);
+          const tn = recipe.script_nodes.find(n => n.id === edge.target);
+          if (sn && tn) {
+            lines.push(`${indent}sub_wf.add_edge("${sanitizePythonName(sn.action)}", "${sanitizePythonName(tn.action)}")`);
+          }
+        }
+      } else {
+        // Linear chain fallback
+        for (let i = 0; i < childNodes.length - 1; i++) {
+          lines.push(`${indent}sub_wf.add_edge("${sanitizePythonName(childNodes[i].action)}", "${sanitizePythonName(childNodes[i + 1].action)}")`);
+        }
+      }
+
+      // Terminal
+      if (childNodes.length > 0) {
+        const lastChild = childNodes[childNodes.length - 1];
+        lines.push(`${indent}sub_wf.add_edge("${sanitizePythonName(lastChild.action)}", END)`);
+      }
+
+      lines.push('');
+      lines.push(`${indent}return sub_wf.compile()`);
+      lines.push('');
+      lines.push('');
+    }
+  }
+
   // ── v1.1: Runtime Condition Evaluator Template ──
   const hasConditions = recipe.script_nodes.some(n => n.condition);
   if (hasConditions) {
@@ -135,11 +216,18 @@ export function compileToLangGraph(recipe) {
   lines.push(`${indent}workflow = StateGraph(AgentState)`);
   lines.push('');
 
-  // Add nodes
+  // Add nodes (excluding sub-recipe children — they live in subgraphs)
   lines.push(`${indent}# Add nodes`);
   for (const node of recipe.script_nodes) {
+    if (subRecipeChildIds.has(node.id)) continue; // Skip: compiled into subgraph
     const funcName = sanitizePythonName(node.action);
     lines.push(`${indent}workflow.add_node("${funcName}", ${funcName})`);
+  }
+
+  // P6: Add sub-recipe compiled subgraphs as single nodes
+  for (const sr of subRecipes) {
+    const srName = sanitizePythonName(sr.name || 'sub_recipe');
+    lines.push(`${indent}workflow.add_node("${srName}_macro", build_${srName}_subgraph())  # P6: Native LangGraph Composability`);
   }
   lines.push('');
 
@@ -233,6 +321,10 @@ function sanitizePythonName(str) {
 
 function escapeStr(str) {
   return str.replace(/"/g, '\\"').replace(/'/g, "\\'");
+}
+
+function capitalize(str) {
+  return str.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join('');
 }
 
 /**

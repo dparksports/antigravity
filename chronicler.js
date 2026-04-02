@@ -180,84 +180,147 @@ export class Chronicler {
       // ── SNAPSHOT world state BEFORE evaluation ──
       const worldSnapshotBeforeEval = structuredClone(this.world.getState());
 
-      // Evaluate action against CURRENT world state
-      const evaluation = this.world.evaluateAction(node.action, node.required_ingredients);
+      // ── P4/P5 Gap 1 Fix: MCP TOOL EXECUTION ──
+      // If node maps to an MCP tool AND the relay is connected, execute for real.
+      // Otherwise fall back to the mock WorldSimulator.evaluateAction().
 
-      // Determine if divergence occurred
-      const divergenceFlag = !evaluation.canExecute;
+      let divergenceFlag = false;
       let actionTaken = node.action;
       let causalDefense = null;
       let executionStatus = 'executed';
+      let mcpToolResult = null;
 
-      if (divergenceFlag) {
-        executionStatus = 'skipped';
+      if (node.mcp_tool && typeof globalThis !== 'undefined' && globalThis._mcpRelay?.readyState === 1) {
+        // ── LIVE MCP TOOL EXECUTION ──
+        try {
+          // P6: Hydrate ContextBus variables in parameters via {{nodeId.output.key}} templates
+          const params = this._hydrateParams(node.parameters || {});
 
-        switch (evaluation.suggestedDivergence) {
-          case 'budget_exhausted':
-            actionTaken = `DIVERTED: Skipped "${node.action}" — budget constraint active`;
-            causalDefense = `The motif requires respecting the budget constraint. Current balance: $${this.world.getState().bank_balance}. The action was skipped to prevent overspending.`;
-
-            // ── P2: DURABLE HITL CHECKPOINT ──
-            // Budget exhaustion is a hard constraint that requires Director input.
-            // Serialize the cursor (node UUID) to IndexedDB and EXIT the loop.
-            executionStatus = 'awaiting_director';
-            actionTaken = `AWAITING DIRECTOR: "${node.action}" — budget exhausted ($${this.world.getState().bank_balance})`;
-
-            const awaitingEvent = {
-              id: uuid(),
-              step_index: this._stepIndex,
-              action_taken: actionTaken,
-              planned_action: node.action,
-              matched_step_id: node.id,
-              divergence_flag: true,
-              execution_status: 'awaiting_director',
-              causal_defense: causalDefense,
-              world_state_before: worldSnapshotBeforeEval,
-              world_state_after: structuredClone(this.world.getState()),
-              timestamp: new Date().toISOString(),
-              origin_quote: node.origin_quote,
-              is_assumption: node.is_assumption,
+          const mcpResult = await new Promise((resolve, reject) => {
+            const reqId = uuid();
+            const handler = (event) => {
+              try {
+                const msg = JSON.parse(event.data);
+                if (msg.type === 'tool_result' && msg.request_id === reqId) {
+                  globalThis._mcpRelay.removeEventListener('message', handler);
+                  resolve(msg);
+                }
+              } catch (e) { /* ignore parse errors from other messages */ }
             };
+            globalThis._mcpRelay.addEventListener('message', handler);
+            globalThis._mcpRelay.send(JSON.stringify({
+              type: 'execute_tool',
+              tool: node.mcp_tool,
+              request_id: reqId,
+              parameters: params,
+            }));
 
-            this._executionLog.push(awaitingEvent);
-            this.ledger.logEvent(awaitingEvent);
+            // 15s timeout to prevent hanging
+            setTimeout(() => {
+              globalThis._mcpRelay.removeEventListener('message', handler);
+              reject(new Error('MCP Tool Execution Timeout (15s)'));
+            }, 15000);
+          });
 
-            // Save durable cursor — uses node UUID, not index
-            this.ledger.saveExecutionCursor({
-              nodeId: node.id,
-              recipe: recipe,
-              worldState: this.world.getState(),
-              executionLog: this._executionLog,
-              divergenceEvent: awaitingEvent,
-              lastIfConditionMet: lastIfConditionMet, // Preserve branch state
-            });
+          if (mcpResult.success) {
+            actionTaken = `[REAL-WORLD: ${node.mcp_tool}] Executed`;
+            divergenceFlag = false;
+            executionStatus = 'executed';
+            mcpToolResult = mcpResult.result;
 
-            this._onStepComplete?.(node, awaitingEvent, this._stepIndex);
-            this._onDivergence?.(node, awaitingEvent);
-            this._onAwaitingDirector?.(node, awaitingEvent);
+            // P6: Store output in ContextBus for downstream data flow
+            if (mcpToolResult) {
+              const ctxBus = this.world.state.context_bus || {};
+              ctxBus[node.id] = { output: mcpToolResult };
+              this.world.mutate('context_bus', ctxBus, 'mcp_tool_output');
+            }
 
-            // EXIT the execution loop entirely — no volatile Promise
-            this._isRunning = false;
-            return; // Clean exit. Resume via execute(recipe, nodeId)
+            // 🔒 P5: LOCK NON-IDEMPOTENT NODES IN THE MULTIVERSE
+            if (mcpResult.idempotent === false || node.idempotent === false) {
+              this.ledger.lockNode(node.id);
+            }
 
-          case 'sleep_protection':
-            actionTaken = `DEFERRED: "${node.action}" — sleep protection active`;
-            causalDefense = `The motif explicitly says to protect sleep. Notifications are muted. This alert was deferred until the user wakes naturally.`;
-            executionStatus = 'deferred';
-            break;
-          case 'network_failure':
-            actionTaken = `QUEUED: "${node.action}" — waiting for internet`;
-            causalDefense = `Internet is currently offline. The action has been queued for retry when connectivity is restored.`;
-            executionStatus = 'queued';
-            break;
-          default:
-            actionTaken = `SKIPPED: ${node.action}`;
-            causalDefense = evaluation.reason;
-            break;
+            this._applyWorldEffects(node);
+          } else {
+            divergenceFlag = true;
+            executionStatus = 'skipped';
+            causalDefense = `MCP Tool '${node.mcp_tool}' failed: ${mcpResult.error}`;
+          }
+        } catch (err) {
+          divergenceFlag = true;
+          executionStatus = 'skipped';
+          causalDefense = err.message;
         }
       } else {
-        // Successful execution — update world state accordingly
-        this._applyWorldEffects(node);
+        // ── FALLBACK: Mock WorldSimulator evaluation ──
+        const evaluation = this.world.evaluateAction(node.action, node.required_ingredients);
+        divergenceFlag = !evaluation.canExecute;
+
+        if (divergenceFlag) {
+          executionStatus = 'skipped';
+
+          switch (evaluation.suggestedDivergence) {
+            case 'budget_exhausted':
+              actionTaken = `DIVERTED: Skipped "${node.action}" — budget constraint active`;
+              causalDefense = `The motif requires respecting the budget constraint. Current balance: $${this.world.getState().bank_balance}. The action was skipped to prevent overspending.`;
+
+              // ── P2: DURABLE HITL CHECKPOINT ──
+              executionStatus = 'awaiting_director';
+              actionTaken = `AWAITING DIRECTOR: "${node.action}" — budget exhausted ($${this.world.getState().bank_balance})`;
+
+              const awaitingEvent = {
+                id: uuid(),
+                step_index: this._stepIndex,
+                action_taken: actionTaken,
+                planned_action: node.action,
+                matched_step_id: node.id,
+                divergence_flag: true,
+                execution_status: 'awaiting_director',
+                causal_defense: causalDefense,
+                world_state_before: worldSnapshotBeforeEval,
+                world_state_after: structuredClone(this.world.getState()),
+                timestamp: new Date().toISOString(),
+                origin_quote: node.origin_quote,
+                is_assumption: node.is_assumption,
+              };
+
+              this._executionLog.push(awaitingEvent);
+              this.ledger.logEvent(awaitingEvent);
+
+              this.ledger.saveExecutionCursor({
+                nodeId: node.id,
+                recipe: recipe,
+                worldState: this.world.getState(),
+                executionLog: this._executionLog,
+                divergenceEvent: awaitingEvent,
+                lastIfConditionMet: lastIfConditionMet,
+              });
+
+              this._onStepComplete?.(node, awaitingEvent, this._stepIndex);
+              this._onDivergence?.(node, awaitingEvent);
+              this._onAwaitingDirector?.(node, awaitingEvent);
+
+              this._isRunning = false;
+              return;
+
+            case 'sleep_protection':
+              actionTaken = `DEFERRED: "${node.action}" — sleep protection active`;
+              causalDefense = `The motif explicitly says to protect sleep. Notifications are muted.`;
+              executionStatus = 'deferred';
+              break;
+            case 'network_failure':
+              actionTaken = `QUEUED: "${node.action}" — waiting for internet`;
+              causalDefense = `Internet is currently offline. The action has been queued for retry.`;
+              executionStatus = 'queued';
+              break;
+            default:
+              actionTaken = `SKIPPED: ${node.action}`;
+              causalDefense = evaluation.reason;
+              break;
+          }
+        } else {
+          this._applyWorldEffects(node);
+        }
       }
 
       // ── EMIT TELEMETRY EVENT (THE GOLDEN RULE) ──
@@ -275,6 +338,7 @@ export class Chronicler {
         timestamp: new Date().toISOString(),
         origin_quote: node.origin_quote,
         is_assumption: node.is_assumption,
+        tool_result: mcpToolResult,  // P4: Store API response for compensating txns
       };
 
       this._executionLog.push(telemetryEvent);
@@ -308,6 +372,35 @@ export class Chronicler {
     }
     if (action.includes('monitor') || action.includes('check') || action.includes('scan')) {
       // Monitoring is a continuous action — no state mutation
+    }
+  }
+
+  /**
+   * P6: Hydrate {{nodeId.output.key}} templates in MCP tool parameters.
+   * Reads from WorldSimulator's context_bus (persisted, survives F5).
+   */
+  _hydrateParams(params) {
+    const ctxBus = this.world.state.context_bus || {};
+    const json = JSON.stringify(params);
+
+    const hydrated = json.replace(/\{\{([^}]+)\}\}/g, (match, path) => {
+      // Path format: nodeId.output.key
+      const parts = path.trim().split('.');
+      let value = ctxBus;
+      for (const part of parts) {
+        if (value && typeof value === 'object') {
+          value = value[part];
+        } else {
+          return match; // Can't resolve — leave template in place
+        }
+      }
+      return typeof value === 'string' ? value : JSON.stringify(value);
+    });
+
+    try {
+      return JSON.parse(hydrated);
+    } catch {
+      return params; // If hydration broke JSON, return original
     }
   }
 
