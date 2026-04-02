@@ -1,4 +1,5 @@
 // ── chronicler.js ── Stage 3: The Chronicler — Execution & Telemetry ──
+// v1.2.3: Telemetry Stitching, Intelligent Fast-Forward, Branch State Continuity
 // Walks the DAG in topological order, executing steps against the
 // WorldSimulator. Emits structured telemetry events to the Ledger.
 // THE GOLDEN RULE: Every action is logged, including skips and reorders.
@@ -11,7 +12,7 @@
 // When a hard constraint causes AWAITING_DIRECTOR, the engine serializes
 // the cursor (node UUID) to IndexedDB and exits cleanly. No volatile Promises.
 
-import { uuid, sleep, topologicalSort } from './utils.js';
+import { uuid, sleep, topologicalSort, deepClone } from './utils.js';
 
 const HEARTBEAT_MS = 1500; // Per-node execution window
 
@@ -45,29 +46,45 @@ export class Chronicler {
    * Execute the DAG against the world simulator.
    * Each step has a 1500ms heartbeat window (Trap #1 fix).
    * @param {Object} recipe - The Semantic Recipe
-   * @param {string|null} resumeFromNodeId - P2: UUID of node to resume from (skip prior nodes)
+   * @param {Object|null} resumeCursor - P2: Full cursor object from ledger (not just nodeId)
    */
-  async execute(recipe, resumeFromNodeId = null) {
+  async execute(recipe, resumeCursor = null) {
     this._isRunning = true;
     this._isPaused = false;
-    this._executionLog = [];
-    this._stepIndex = 0;
+
+    // ── P2 PATCH 1: TELEMETRY STITCHING ──
+    // Hydrate from historical log instead of generating fake events
+    if (resumeCursor) {
+      this._executionLog = deepClone(resumeCursor.executionLog || []);
+      // Pop the 'awaiting_director' event so we can cleanly overwrite with success
+      if (this._executionLog.length > 0 &&
+          this._executionLog[this._executionLog.length - 1].execution_status === 'awaiting_director') {
+        this._executionLog.pop();
+      }
+      this._stepIndex = this._executionLog.length;
+    } else {
+      this._executionLog = [];
+      this._stepIndex = 0;
+    }
 
     const nodes = recipe.script_nodes;
     const edges = recipe.edges;
 
     // Get topological execution order
     const order = topologicalSort(nodes, edges);
-    let lastIfConditionMet = true; // Track if/else state for branch pruning
 
-    // P2: If resuming, find the resume point by UUID
-    let hasReachedResumePoint = !resumeFromNodeId; // true if no resume needed
+    // Restore branch state from cursor (prevents else-branch corruption on resume)
+    let lastIfConditionMet = resumeCursor ? (resumeCursor.lastIfConditionMet ?? true) : true;
+
+    // P2: Build set of historically executed node IDs for intelligent fast-forward
+    let hasReachedResumePoint = !resumeCursor;
+    const historicalNodeIds = resumeCursor
+      ? new Set(this._executionLog.map(e => e.matched_step_id))
+      : new Set();
 
     for (const nodeId of order) {
-      // Check if execution was cancelled
       if (!this._isRunning) break;
 
-      // Wait while paused (Interrogator can pause mid-execution)
       while (this._isPaused && this._isRunning) {
         await sleep(100);
       }
@@ -76,32 +93,19 @@ export class Chronicler {
       const node = nodes.find(n => n.id === nodeId);
       if (!node) continue;
 
-      // P2: Fast-forward past already-executed nodes when resuming
+      // ── P2 PATCH 2: INTELLIGENT FAST-FORWARD ──
+      // Only skip nodes that exist in the historical log.
+      // Newly inserted upstream nodes (from Director's Note mutations) fall through to execute.
       if (!hasReachedResumePoint) {
-        if (node.id === resumeFromNodeId) {
+        if (node.id === resumeCursor.nodeId) {
           hasReachedResumePoint = true;
-          // This is the node we paused on — re-execute it with fresh state
-        } else {
-          // Rapidly log as "replayed" without heartbeat delay
-          this._executionLog.push({
-            id: uuid(),
-            step_index: this._stepIndex,
-            action_taken: `REPLAYED: ${node.action}`,
-            planned_action: node.action,
-            matched_step_id: node.id,
-            divergence_flag: false,
-            execution_status: 'replayed',
-            causal_defense: null,
-            world_state_before: structuredClone(this.world.getState()),
-            world_state_after: structuredClone(this.world.getState()),
-            timestamp: new Date().toISOString(),
-            origin_quote: node.origin_quote,
-            is_assumption: node.is_assumption,
-          });
-          this._onStepComplete?.(node, this._executionLog[this._executionLog.length - 1], this._stepIndex);
-          this._stepIndex++;
+          // Target reached — resume normal execution from this node
+        } else if (historicalNodeIds.has(node.id)) {
+          // Node was historically executed — silently skip (real telemetry preserved)
           continue;
         }
+        // If not in history AND not the target, this is a newly injected node.
+        // Fall through to normal execution below.
       }
 
       // ── BRANCH PRUNING (Patch #2, v1.0 fix) ──
@@ -137,6 +141,30 @@ export class Chronicler {
           this._onStepComplete?.(node, this._executionLog[this._executionLog.length - 1], this._stepIndex);
           this._stepIndex++;
           continue;
+        }
+      }
+
+      // ── P3: TEMPORAL FAST-FORWARD ──
+      // If node has a temporal condition ("wait until 10 AM"), fast-forward
+      // time in discrete 5-minute ticks, firing scheduled triggers at each step.
+      if (node.condition && node.condition.condition) {
+        const condStr = node.condition.condition.toLowerCase();
+        const timeMatch = condStr.match(/(?:wait\s+until|after|at)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/i);
+        if (timeMatch) {
+          const { WorldSimulator } = await import('./world-simulator.js');
+          const targetMinutes = WorldSimulator.parseTimeToMinutes(timeMatch[1]);
+          if (targetMinutes !== null && this.world.state.time_minutes < targetMinutes) {
+            this._onStepStart?.(node, this._stepIndex);
+            const triggeredEvents = await this.world.advanceToTime(targetMinutes, (time, triggers) => {
+              if (triggers.length > 0) {
+                this._onDivergence?.({ action: `Scheduled trigger at ${time}` }, triggers[0]);
+              }
+            });
+            // Log any scheduled triggers as telemetry
+            for (const evt of triggeredEvents) {
+              this.ledger.logEvent(evt);
+            }
+          }
         }
       }
 
@@ -200,6 +228,7 @@ export class Chronicler {
               worldState: this.world.getState(),
               executionLog: this._executionLog,
               divergenceEvent: awaitingEvent,
+              lastIfConditionMet: lastIfConditionMet, // Preserve branch state
             });
 
             this._onStepComplete?.(node, awaitingEvent, this._stepIndex);

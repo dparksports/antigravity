@@ -460,9 +460,12 @@ function handleWorkerMessage(e) {
       const mutatedRecipe = recipe;
 
       // P2: Check if this mutation is from a HITL resume
-      if (window._pendingResumeNodeId) {
-        const resumeNodeId = window._pendingResumeNodeId;
-        window._pendingResumeNodeId = null;
+      if (window._pendingResumeCursor) {
+        const resumeCursor = window._pendingResumeCursor;
+        window._pendingResumeCursor = null;
+
+        // PATCH 3: Safely clear cursor ONLY upon verified successful mutation
+        ledger.clearExecutionCursor();
 
         // Apply the mutated recipe directly and resume execution
         currentRecipe = mutatedRecipe;
@@ -471,17 +474,17 @@ function handleWorkerMessage(e) {
         ledger.snapshot(currentRecipe, 'HITL Resume: Director\'s Note applied');
 
         showToast('DAG mutated — resuming execution from checkpoint', 'success', 3000);
-        updateHUD(`> Resuming execution from node ${resumeNodeId}…`);
+        updateHUD(`> Resuming execution from node ${resumeCursor.nodeId}…`);
 
-        // Reset world and re-execute with fast-forward
+        // Re-enter execution mode with fast-forward
         setMode(MODES.STUDIO);
         updateStage(3);
         renderChaosDeck();
         showExecutionProgress();
 
-        // Resume from the checkpoint node UUID
+        // Resume from checkpoint — pass full cursor for telemetry stitching
         setTimeout(async () => {
-          await chronicler.execute(currentRecipe, resumeNodeId);
+          await chronicler.execute(currentRecipe, resumeCursor);
         }, 500);
 
         return;
@@ -832,13 +835,10 @@ function handleDirectorsNote({ nodeId, note, planned, actual }) {
   });
 
   if (isResumeFromCheckpoint) {
-    // P2: Clear the durable cursor — the Director has responded
-    ledger.clearExecutionCursor();
+    // P2 PATCH 3: Do NOT clear cursor yet — wait for verified mutation
+    // Load the full cursor so we can pass it to chronicler.execute()
+    window._pendingResumeCursor = ledger.loadExecutionCursor();
     window._awaitingDirectorContext = null;
-
-    // The mutation_result handler will receive the mutated recipe.
-    // We need to resume execution from the blocked node after mutation.
-    window._pendingResumeNodeId = nodeId;
 
     showToast('Director\'s Note accepted — engine will resume after mutation', 'success', 3000);
     updateHUD('> Processing Director\'s Note. Engine will resume from checkpoint…');

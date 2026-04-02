@@ -1,4 +1,5 @@
 // ── world-simulator.js ── Mock Reality Sandbox + Chaos Deck ──
+// v1.2.3 P3: Simulated Clock with discrete tick progression.
 // Provides a state object representing "The Real World" that the
 // Chronicler executes DAG steps against. The Chaos Deck lets users
 // manually trigger events to force divergences.
@@ -6,7 +7,7 @@
 import { uuid, showToast, saveToStorage, loadFromStorage } from './utils.js';
 
 const DEFAULT_WORLD = {
-  time: '08:00 AM',
+  time_minutes: 480, // P3: Integer minutes-from-midnight (8:00 AM = 480)
   day: 'Monday',
   bank_balance: 100,
   inbox: [
@@ -22,6 +23,16 @@ const DEFAULT_WORLD = {
   weather: 'clear',
   mood: 'rested',
 };
+
+// P3: Scheduled triggers keyed by time_minutes
+const SCHEDULED_TRIGGERS = [
+  { at: 540, key: 'inbox', action: (state) => { // 9:00 AM
+    state.inbox.push({ from: 'boss@company.com', subject: 'Morning standup', priority: 'normal' });
+  }},
+  { at: 720, key: 'mood', action: (state) => { // 12:00 PM
+    state.mood = 'hungry';
+  }},
+];
 
 export class WorldSimulator {
   constructor() {
@@ -40,6 +51,103 @@ export class WorldSimulator {
 
   getState() {
     return { ...this.state };
+  }
+
+  /**
+   * P3: Get human-readable time string for UI rendering.
+   * Internal state uses integer time_minutes for math.
+   */
+  getFormattedTime() {
+    const mins = this.state.time_minutes;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
+    return `${h12}:${String(m).padStart(2, '0')} ${ampm}`;
+  }
+
+  /**
+   * P3: Advance time by one discrete tick (5 minutes).
+   * Fires scheduled triggers that fall within the tick window.
+   * Returns array of triggered events.
+   */
+  tick(tickSize = 5) {
+    const oldTime = this.state.time_minutes;
+    const newTime = oldTime + tickSize;
+    this.state.time_minutes = newTime;
+
+    const triggered = [];
+
+    // Fire any scheduled triggers in the [oldTime, newTime) window
+    for (const trigger of SCHEDULED_TRIGGERS) {
+      if (trigger.at > oldTime && trigger.at <= newTime) {
+        trigger.action(this.state);
+        triggered.push({
+          id: uuid(),
+          type: 'scheduled_trigger',
+          key: trigger.key,
+          at: trigger.at,
+          time_formatted: this.getFormattedTime(),
+          timestamp: new Date().toISOString(),
+        });
+      }
+    }
+
+    saveToStorage('world_state', this.state);
+    this._notify();
+    return triggered;
+  }
+
+  /**
+   * P3: Fast-forward time to a target in discrete ticks.
+   * Runs evaluateAction + chaos triggers at each tick to maintain temporal causality.
+   * Returns all triggered events during the fast-forward.
+   * @param {number} targetMinutes - Target time in minutes-from-midnight
+   * @param {Function} onTick - Optional callback per tick for animation
+   */
+  async advanceToTime(targetMinutes, onTick = null) {
+    const allTriggered = [];
+
+    while (this.state.time_minutes < targetMinutes) {
+      const triggered = this.tick(5);
+      allTriggered.push(...triggered);
+
+      if (onTick) {
+        onTick(this.getFormattedTime(), triggered);
+      }
+
+      // Yield to UI for animation (50ms per tick = ~1 second per simulated hour)
+      await new Promise(r => setTimeout(r, 50));
+    }
+
+    return allTriggered;
+  }
+
+  /**
+   * P3: Parse a time string to minutes-from-midnight.
+   * Handles "10 AM", "10:00 AM", "2:30 PM", "14:30", etc.
+   */
+  static parseTimeToMinutes(timeStr) {
+    if (!timeStr) return null;
+    const clean = timeStr.trim().toUpperCase();
+
+    // Try "HH:MM AM/PM" or "H AM/PM"
+    const ampmMatch = clean.match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)/);
+    if (ampmMatch) {
+      let h = parseInt(ampmMatch[1], 10);
+      const m = parseInt(ampmMatch[2] || '0', 10);
+      if (ampmMatch[3] === 'PM' && h !== 12) h += 12;
+      if (ampmMatch[3] === 'AM' && h === 12) h = 0;
+      return h * 60 + m;
+    }
+
+    // Try 24h "HH:MM"
+    const h24Match = clean.match(/(\d{1,2}):(\d{2})/);
+    if (h24Match) {
+      return parseInt(h24Match[1], 10) * 60 + parseInt(h24Match[2], 10);
+    }
+
+    return null;
   }
 
   /**
@@ -194,6 +302,15 @@ export class WorldSimulator {
       return state.bank_balance > 0;
     }
 
+    // P3: Check temporal conditions ("wait until 10 AM", "after noon")
+    const timeMatch = cond.match(/(?:wait\s+until|after|at)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/i);
+    if (timeMatch) {
+      const targetMinutes = WorldSimulator.parseTimeToMinutes(timeMatch[1]);
+      if (targetMinutes !== null) {
+        return state.time_minutes >= targetMinutes;
+      }
+    }
+
     // Default: condition met (optimistic)
     return true;
   }
@@ -265,7 +382,14 @@ export class WorldSimulator {
       id: uuid(),
       label: '⚡ Advance to Noon',
       icon: '🕛',
-      action: () => this.mutate('time', '12:00 PM', 'chaos_trigger'),
+      action: () => this.mutate('time_minutes', 720, 'chaos_trigger'),
+    });
+
+    triggers.push({
+      id: uuid(),
+      label: '⚡ Advance 1 Hour',
+      icon: '⏩',
+      action: () => this.mutate('time_minutes', this.state.time_minutes + 60, 'chaos_trigger'),
     });
 
     return triggers;
