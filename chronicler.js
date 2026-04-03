@@ -567,20 +567,27 @@ export class Chronicler {
   }
 
   /**
-   * v3.0 P3: Resume from an event trigger suspension.
-   * Called when the Director manually fires a mock event or the MCP Relay delivers a payload.
+   * v3.0 P3 / v4.0 P1: Resume from an event trigger suspension.
+   * Called when the Director fires a mock event, or the MCP Relay delivers a webhook payload.
    * @param {Object} eventPayload - Data from the event source (stored in ContextBus)
+   * @param {string|null} nodeId - Optional: validate that the webhook targets the correct trigger
    */
-  resumeEvent(eventPayload = {}) {
+  resumeEvent(eventPayload = {}, nodeId = null) {
     // Store event data in ContextBus so downstream nodes can access it
     if (eventPayload && this._currentRecipe) {
       const triggerNode = this._currentRecipe.script_nodes?.find(n => n.is_trigger);
-      if (triggerNode) {
-        const ctxBus = this.world.state.context_bus || {};
-        ctxBus[triggerNode.id] = { output: eventPayload };
-        this.world.mutate('context_bus', ctxBus, 'trigger_event');
-        triggerNode._triggerFired = true;
+      if (!triggerNode) return;
+
+      // v4.0.1: Validate nodeId if provided (prevents cross-node event injection)
+      if (nodeId && triggerNode.id !== nodeId) {
+        console.warn(`[WEBHOOK] nodeId mismatch: expected ${triggerNode.id}, got ${nodeId}. Ignoring.`);
+        return;
       }
+
+      const ctxBus = this.world.state.context_bus || {};
+      ctxBus[triggerNode.id] = { output: eventPayload };
+      this.world.mutate('context_bus', ctxBus, 'trigger_event');
+      triggerNode._triggerFired = true;
     }
 
     if (this._eventResolver) {

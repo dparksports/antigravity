@@ -127,6 +127,12 @@ export class Ledger {
    * parentId = current HEAD. Abandoned futures are preserved.
    */
   snapshot(recipe, label = '') {
+    // Trap 15 fix: Inherit temporal locks from parent so non-idempotent tool
+    // executions survive across commits (prevents re-execution of charge_card etc.)
+    const parentLocks = this._headId && this._snapshotMap.has(this._headId)
+      ? (this._snapshotMap.get(this._headId).lockedNodeIds || [])
+      : [];
+
     const snap = {
       id: uuid(),
       parentId: this._headId,  // Points to parent (null for root)
@@ -135,7 +141,7 @@ export class Ledger {
       label,
       timestamp: new Date().toISOString(),
       // P5: Track which nodes have been executed with non-idempotent tools
-      lockedNodeIds: [],
+      lockedNodeIds: [...parentLocks],
     };
 
     // Link parent → child

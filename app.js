@@ -518,7 +518,8 @@ function setupEngineBay() {
             console.log('[WEBHOOK] Event received for node:', msg.nodeId);
             updateHUD(`> 📡 WebHook received — resuming trigger ${msg.nodeId?.slice(0, 8)}…`);
             showToast('📡 WebHook event received!', 'success', 2000);
-            chronicler.resumeEvent(msg.payload || {});
+            // v4.0.1: Pass nodeId for cross-node injection validation
+            chronicler.resumeEvent(msg.payload || {}, msg.nodeId || null);
           }
         } catch (e) {
           console.error('[MCP] Parse error:', e);
@@ -787,9 +788,13 @@ function handleWorkerMessage(e) {
             const idx = parseInt(evt.target.dataset.variant, 10);
             const chosen = variants[idx];
             currentRecipe = chosen.recipe;
+            // Trap 14 fix: Reset diff baseline so next Director's Note diffs against committed state
+            originalRecipe = structuredClone(currentRecipe);
             renderer.render(currentRecipe);
             updateInspector(currentRecipe);
             ledger.snapshot(currentRecipe, `Shadow Simulation: Timeline ${idx + 1} committed`);
+            // Trap 13 fix: Clear pending mutation to prevent UI state leak
+            window._pendingMutation = null;
             setMode(MODES.STUDIO);
             showToast(`Timeline ${idx + 1} committed`, 'success');
           });
@@ -1339,8 +1344,11 @@ function setupTopBarEvents() {
     const result = ledger.checkoutBranch(branchName);
     if (result) {
       currentRecipe = result.recipe;
+      // Trap 14 fix: Reset diff baseline so Director's Notes diff against the checked-out state
+      originalRecipe = structuredClone(currentRecipe);
       renderer.render(currentRecipe);
       updateInspector(currentRecipe);
+      refreshBranchSelector();
       showToast(`Switched to branch: ${branchName}`, 'success');
       updateHUD(`> Checked out branch: ${branchName}`);
     } else {
