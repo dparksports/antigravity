@@ -34,6 +34,8 @@ export class Chronicler {
     this._isStepping = false;        // v2.0: Step-over mode (pause after each node)
     this._onAwaitingAutonomy = null;  // v2.0 P3: Auto-heal callback
     this._autonomyResolver = null;   // v2.0 P3: Volatile auto-heal Promise resolver
+    this._onAwaitingEvent = null;     // v3.0 P3: Event trigger callback
+    this._eventResolver = null;      // v3.0 P3: Volatile event Promise resolver
     this._executionLog = [];
     this._stepIndex = 0;
   }
@@ -45,6 +47,7 @@ export class Chronicler {
   onAwaitingDirector(cb) { this._onAwaitingDirector = cb; } // P2
   onAwaitingDebug(cb) { this._onAwaitingDebug = cb; }       // v2.0
   onAwaitingAutonomy(cb) { this._onAwaitingAutonomy = cb; }  // v2.0 P3
+  onAwaitingEvent(cb) { this._onAwaitingEvent = cb; }        // v3.0 P3
 
   get isRunning() { return this._isRunning; }
   get isPaused() { return this._isPaused; }
@@ -194,6 +197,16 @@ export class Chronicler {
         await new Promise(resolve => { this._debugResolver = resolve; });
         this._debugResolver = null;
 
+        if (!this._isRunning) break;
+      }
+
+      // ── v3.0 P3: EVENT-DRIVEN TRIGGER SUSPENSION ──
+      // If this node is a trigger (event listener), suspend execution
+      // until the Director or MCP Relay pushes an event payload.
+      if (node.is_trigger && !node._triggerFired) {
+        this._onAwaitingEvent?.(node);
+        await new Promise(resolve => { this._eventResolver = resolve; });
+        this._eventResolver = null;
         if (!this._isRunning) break;
       }
 
@@ -535,8 +548,36 @@ export class Chronicler {
       this._autonomyResolver();
       this._autonomyResolver = null;
     }
+    // v3.0 P3: Unblock event trigger Promises
+    if (this._eventResolver) {
+      this._eventResolver();
+      this._eventResolver = null;
+    }
     this._isStepping = false;
     // P2: Clear any durable cursor on explicit cancel
     this.ledger.clearExecutionCursor();
+  }
+
+  /**
+   * v3.0 P3: Resume from an event trigger suspension.
+   * Called when the Director manually fires a mock event or the MCP Relay delivers a payload.
+   * @param {Object} eventPayload - Data from the event source (stored in ContextBus)
+   */
+  resumeEvent(eventPayload = {}) {
+    // Store event data in ContextBus so downstream nodes can access it
+    if (eventPayload && this._currentRecipe) {
+      const triggerNode = this._currentRecipe.script_nodes?.find(n => n.is_trigger);
+      if (triggerNode) {
+        const ctxBus = this.world.state.context_bus || {};
+        ctxBus[triggerNode.id] = { output: eventPayload };
+        this.world.mutate('context_bus', ctxBus, 'trigger_event');
+        triggerNode._triggerFired = true;
+      }
+    }
+
+    if (this._eventResolver) {
+      this._eventResolver();
+      this._eventResolver = null;
+    }
   }
 }

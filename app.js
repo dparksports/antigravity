@@ -283,6 +283,13 @@ async function initModules() {
     });
   });
 
+  // v3.0 P3: Event-Driven Trigger (suspend until external event fires)
+  chronicler.onAwaitingEvent((node) => {
+    updateHUD(`> 📡 Awaiting Event: "${node.action}" — Trigger node suspended. Waiting for event…`);
+    showToast(`📡 Trigger: ${node.action} — awaiting event`, 'info', 0); // Persistent toast
+    renderer.cy.$(`#${node.id}`).addClass('pulsing');
+  });
+
   // Scrubber
   scrubber = new DualTrackScrubber(
     document.getElementById('scrubber-tracks'),
@@ -322,20 +329,22 @@ async function initModules() {
     showToast('Parser error', 'error');
   };
 
-  // Trap 3 fix: Auto-hydrate worker with saved LLM settings on F5 refresh.
-  // Without this, the worker silently reverts to 'heuristic' mode after reload,
-  // breaking auto-heals and Director's Notes.
+  // v3.0 P2: Auto-hydrate worker with saved Swarm settings on F5 refresh.
   const savedEndpoint = localStorage.getItem('antigravity_local_llm_endpoint');
-  const savedModel = localStorage.getItem('antigravity_local_llm_model');
   if (savedEndpoint) {
+    const models = {
+      parser: localStorage.getItem('antigravity_llm_parser') || localStorage.getItem('antigravity_local_llm_model') || 'llama3',
+      mutator: localStorage.getItem('antigravity_llm_mutator') || 'llama3',
+      healer: localStorage.getItem('antigravity_llm_healer') || 'qwen2.5-coder',
+    };
     worker.postMessage({
       type: 'set_engine',
       engine: 'local_llm',
       endpoint: savedEndpoint,
-      model: savedModel || 'llama3',
+      models,
     });
     const engineLabel = document.getElementById('setting-engine');
-    if (engineLabel) engineLabel.textContent = `Local LLM (${savedModel || 'llama3'})`;
+    if (engineLabel) engineLabel.textContent = `Local Swarm (3 Models)`;
   }
 }
 
@@ -376,27 +385,34 @@ function setupEngineBay() {
     closeEngineBay();
   });
 
-  // v1.2 P1: BYOM — Connect to Local LLM Daemon (Ollama, LM Studio, etc.)
+  // v3.0 P2: BYOM Swarm — Connect to Local LLM Swarm (multi-model routing)
   document.getElementById('btn-boot-local-llm')?.addEventListener('click', () => {
     const endpoint = document.getElementById('local-llm-endpoint')?.value?.trim();
-    const model = document.getElementById('local-llm-model')?.value?.trim();
+    const parserModel = document.getElementById('local-llm-model-parser')?.value?.trim() || 'deepseek-coder';
+    const mutatorModel = document.getElementById('local-llm-model-mutator')?.value?.trim() || 'llama3';
+    const healerModel = document.getElementById('local-llm-model-healer')?.value?.trim() || 'qwen2.5-coder';
     if (!endpoint) return showToast('Please enter an endpoint URL', 'warning');
 
     try {
       localStorage.setItem('antigravity_local_llm_endpoint', endpoint);
-      localStorage.setItem('antigravity_local_llm_model', model || 'llama3');
+      localStorage.setItem('antigravity_llm_parser', parserModel);
+      localStorage.setItem('antigravity_llm_mutator', mutatorModel);
+      localStorage.setItem('antigravity_llm_healer', healerModel);
+      // Legacy compat: keep the old key for F5 hydration fallback
+      localStorage.setItem('antigravity_local_llm_model', parserModel);
     } catch(e) {}
 
-    // Notify worker of BYOM configuration
+    // Notify worker of Swarm configuration
     worker?.postMessage({
       type: 'set_engine',
       engine: 'local_llm',
       endpoint,
-      model: model || 'llama3',
+      models: { parser: parserModel, mutator: mutatorModel, healer: healerModel },
     });
 
-    showToast(`Connected to ${endpoint} (model: ${model || 'llama3'})`, 'success');
-    document.getElementById('setting-engine').textContent = `Local LLM (${model || 'llama3'})`;
+    showToast(`Swarm connected: 🧠${parserModel} 🧬${mutatorModel} 🤖${healerModel}`, 'success');
+    const engineLabel = document.getElementById('setting-engine');
+    if (engineLabel) engineLabel.textContent = `Local Swarm (3 Models)`;
     closeEngineBay();
   });
 

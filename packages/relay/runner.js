@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // ── runner.js ── Antigravity Headless CLI Runner ──
-// v2.0 Phase 4: Execute .recipe JSON files natively in Node.js.
+// v3.0 Phase 3: Execute .recipe JSON files natively in Node.js.
+// Supports daemon mode for trigger nodes (event-driven polling).
 //
 // Usage:
 //   node runner.js ./my_recipe.json
@@ -229,6 +230,16 @@ async function executeRecipe(recipe, resumeFromNodeId = null) {
   let lastIfConditionMet = true;
   let hasReachedResume = !resumeFromNodeId;
 
+  // v3.0 P3: Detect trigger node at the start of the DAG
+  const firstNode = nodes.find(n => n.id === order[0]);
+  if (firstNode?.is_trigger && !resumeFromNodeId) {
+    log('[DAEMON]', C.magenta, `${C.bold}📡 Trigger detected: "${firstNode.action}"${C.reset}`);
+    log('[DAEMON]', C.magenta, `Entering daemon polling mode (30s interval)…`);
+    console.log('');
+    await daemonLoop(firstNode, nodes, edges, order, world);
+    return [];
+  }
+
   for (const nodeId of order) {
     const node = nodes.find(n => n.id === nodeId);
     if (!node) continue;
@@ -369,6 +380,107 @@ function evaluateCondition(conditionStr, worldState) {
 }
 
 // ══════════════════════════════════════════════════════════════
+// v3.0 PHASE 3: DAEMON POLLING LOOP (Event-Driven)
+// ══════════════════════════════════════════════════════════════
+
+const POLLING_INTERVAL_MS = parseInt(process.env.POLLING_INTERVAL || '30000', 10);
+
+async function daemonLoop(triggerNode, nodes, edges, order, world) {
+  let cycleCount = 0;
+
+  async function tick() {
+    cycleCount++;
+    const ts = new Date().toISOString().slice(11, 19);
+    log('[POLL]', C.dim, `Cycle #${cycleCount} — polling ${triggerNode.mcp_tool || triggerNode.action}…`);
+
+    // Execute ONLY the trigger node via MCP
+    let eventData = null;
+    if (triggerNode.mcp_tool) {
+      const result = executeTool(triggerNode.mcp_tool, triggerNode.parameters || {});
+      if (result.success && result.result?.data) {
+        eventData = result.result;
+      }
+    }
+
+    if (!eventData) {
+      log('[POLL]', C.dim, `No new events. Sleeping ${POLLING_INTERVAL_MS / 1000}s…`);
+      return; // Wait for next tick
+    }
+
+    // ── Event fired! Execute the rest of the DAG ──
+    log('[EVENT]', C.magenta, `${C.bold}🔔 Event received!${C.reset}`);
+
+    // Store trigger output in ContextBus
+    world.state.context_bus[triggerNode.id] = { output: eventData };
+
+    // Execute remaining nodes (skip the trigger)
+    const restOrder = order.slice(1);
+    let lastIfConditionMet = true;
+
+    for (const nodeId of restOrder) {
+      const node = nodes.find(n => n.id === nodeId);
+      if (!node) continue;
+
+      // Branch pruning
+      if (node.condition) {
+        if (node.condition.type === 'else' && lastIfConditionMet) {
+          log('[PRUNE]', C.gray, `Branch not taken: ${node.action}`);
+          continue;
+        }
+        if (node.condition.type === 'if') {
+          const condResult = evaluateCondition(node.condition.condition, world.state);
+          lastIfConditionMet = condResult;
+          if (!condResult) {
+            log('[PRUNE]', C.yellow, `Condition false: ${node.condition.condition}`);
+            continue;
+          }
+        }
+      }
+
+      if (node.mcp_tool) {
+        log('[EXEC]', C.cyan, `${C.bold}${node.mcp_tool}${C.reset}${C.cyan} → ${node.action}`);
+        const result = executeTool(node.mcp_tool, node.parameters || {});
+        if (result.success) {
+          log('[  ✓ ]', C.green, result.result.message);
+          world.state.context_bus[node.id] = { output: result.result };
+        } else {
+          log('[  ✕ ]', C.red, `Tool failed: ${result.error}`);
+        }
+      } else {
+        log('[EXEC]', C.blue, node.action);
+        const eval_ = world.evaluateAction(node.action, node.required_ingredients);
+        if (eval_.canExecute) {
+          log('[  ✓ ]', C.green, 'Executed');
+        } else {
+          log('[  ✕ ]', C.red, `Divergence: ${eval_.suggestedDivergence}`);
+        }
+      }
+    }
+
+    // CRITICAL: Clear ContextBus to prevent memory leaks across daemon cycles
+    world.state.context_bus = {};
+    world.persist();
+    log('[CYCLE]', C.green, `${C.bold}Daemon cycle #${cycleCount} complete. Resetting…${C.reset}`);
+    console.log('');
+  }
+
+  // Initial tick
+  await tick();
+
+  // Recurring poll
+  return new Promise(() => {
+    setInterval(async () => {
+      try {
+        await tick();
+      } catch (err) {
+        log('[ERR]', C.red, `Daemon tick error: ${err.message}`);
+      }
+    }, POLLING_INTERVAL_MS);
+    // Promise never resolves — daemon runs until process.exit / SIGINT
+  });
+}
+
+// ══════════════════════════════════════════════════════════════
 // RESUME WITH OLLAMA MUTATION
 // ══════════════════════════════════════════════════════════════
 
@@ -425,15 +537,20 @@ async function main() {
 
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
     console.log('');
-    console.log(`${C.bold}  🎬 Antigravity Headless CLI Runner v2.0${C.reset}`);
+    console.log(`${C.bold}  🎬 Antigravity Headless CLI Runner v3.0${C.reset}`);
     console.log('');
     console.log('  Usage:');
     console.log(`    node runner.js ${C.cyan}<recipe.json>${C.reset}                      Execute a recipe`);
     console.log(`    node runner.js ${C.cyan}<recipe.json>${C.reset} --resume ${C.yellow}"Note"${C.reset}    Resume from checkpoint`);
     console.log('');
+    console.log('  Daemon Mode:');
+    console.log(`    If the first node has ${C.magenta}"is_trigger": true${C.reset}, the runner`);
+    console.log(`    enters polling mode and acts as a resident daemon.`);
+    console.log('');
     console.log('  Environment Variables:');
-    console.log(`    OLLAMA_ENDPOINT   LLM endpoint (default: http://localhost:11434/v1)`);
-    console.log(`    OLLAMA_MODEL      LLM model (default: llama3)`);
+    console.log(`    OLLAMA_ENDPOINT    LLM endpoint (default: http://localhost:11434/v1)`);
+    console.log(`    OLLAMA_MODEL       LLM model (default: llama3)`);
+    console.log(`    POLLING_INTERVAL   Daemon poll interval in ms (default: 30000)`);
     console.log('');
     process.exit(0);
   }
@@ -458,7 +575,7 @@ async function main() {
 
   console.log('');
   console.log(`${C.bold}${C.magenta}  ╔══════════════════════════════════════════════════╗${C.reset}`);
-  console.log(`${C.bold}${C.magenta}  ║     🎬 Antigravity Headless Runner v2.0          ║${C.reset}`);
+  console.log(`${C.bold}${C.magenta}  ║     🎬 Antigravity Headless Runner v3.0          ║${C.reset}`);
   console.log(`${C.bold}${C.magenta}  ╠══════════════════════════════════════════════════╣${C.reset}`);
   console.log(`${C.magenta}  ║  Recipe: ${recipePath.padEnd(39)}║${C.reset}`);
   console.log(`${C.magenta}  ║  Tools:  ${MCP_TOOLS.length} registered (direct execution)      ║${C.reset}`);

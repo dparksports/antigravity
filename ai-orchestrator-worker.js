@@ -20,7 +20,8 @@ function uuid() {
 
 let _engineMode = 'heuristic'; // 'heuristic' | 'local_llm'
 let _localLLMEndpoint = null;
-let _localLLMModel = 'llama3';
+// v3.0 P2: Multi-Agent Swarm — per-task model routing
+let _localLLMModels = { parser: 'llama3', mutator: 'llama3', healer: 'qwen2.5-coder' };
 
 // v1.2.4 P4: MCP Tool Registry (injected by IDE after relay handshake)
 let _mcpTools = [];
@@ -30,14 +31,19 @@ let _mcpTools = [];
 // ══════════════════════════════════════════════════════════════
 
 self.onmessage = async function(e) {
-  const { type, text, engine, recipe, divergenceLog, directorsNote, endpoint, model, tools, memories } = e.data;
+  const { type, text, engine, recipe, divergenceLog, directorsNote, endpoint, model, models, tools, memories } = e.data;
 
-  // v1.2 P1: Configure BYOM engine
+  // v3.0 P2: Configure Swarm engine (multi-model routing)
   if (type === 'set_engine') {
     _engineMode = engine || 'heuristic';
     _localLLMEndpoint = endpoint || null;
-    _localLLMModel = model || 'llama3';
-    self.postMessage({ type: 'hud', text: `> Engine set to: ${_engineMode}` });
+    if (models) {
+      _localLLMModels = { ...(_localLLMModels), ...models };
+    } else if (model) {
+      // Legacy single-model compat
+      _localLLMModels = { parser: model, mutator: model, healer: model };
+    }
+    self.postMessage({ type: 'hud', text: `> Engine: ${_engineMode} | 🧠${_localLLMModels.parser} 🧬${_localLLMModels.mutator} 🤖${_localLLMModels.healer}` });
     return;
   }
 
@@ -62,7 +68,7 @@ self.onmessage = async function(e) {
 
       if (_engineMode === 'local_llm' && _localLLMEndpoint) {
         // v1.2 P1: Parse via local LLM daemon (Ollama, LM Studio, etc.)
-        self.postMessage({ type: 'hud', text: `> Sending to ${_localLLMModel}…` });
+        self.postMessage({ type: 'hud', text: `> 🧠 Parser (${_localLLMModels.parser}) compiling recipe…` });
         result = await parseViaLocalLLM(text, memories);
       } else {
         // Default: heuristic parser
@@ -97,7 +103,7 @@ self.onmessage = async function(e) {
 
       if (_engineMode === 'local_llm' && _localLLMEndpoint) {
         // v1.2: AI-powered mutation via local LLM
-        self.postMessage({ type: 'hud', text: `> Sending mutation to ${_localLLMModel}…` });
+        self.postMessage({ type: 'hud', text: `> 🧬 Mutator (${_localLLMModels.mutator}) applying Director's Note…` });
         mutated = await mutateViaLocalLLM(recipe, divergenceLog, directorsNote, memories);
       } else {
         mutated = mutateDag(recipe, divergenceLog, directorsNote);
@@ -121,7 +127,7 @@ self.onmessage = async function(e) {
       return;
     }
 
-    self.postMessage({ type: 'hud', text: `> 🤖 Auto-Heal Daemon: Analyzing ${node.mcp_tool} failure…` });
+    self.postMessage({ type: 'hud', text: `> 🤖 Auto-Heal (${_localLLMModels.healer}) analyzing ${node.mcp_tool} failure…` });
 
     try {
       const healPrompt = `You are the Auto-Heal Daemon. A tool execution failed. Look at the error and the ContextBus, and return ONLY the corrected \`parameters\` JSON object.
@@ -140,7 +146,7 @@ Return the corrected parameters JSON object:`;
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: _localLLMModel,
+          model: _localLLMModels.healer,
           messages: [
             { role: 'system', content: 'You are the Auto-Heal Daemon. Return ONLY a valid JSON object containing corrected tool parameters. No markdown, no explanation.' },
             { role: 'user', content: healPrompt },
@@ -273,7 +279,10 @@ The engine will hydrate these templates from the ContextBus at execution time.
 
 SUB-RECIPES: If the user groups multiple steps into a named block (e.g., "Morning Routine: ..."), add:
 - A "sub_recipes" array at the recipe root: [{ "id": "uuid", "name": "Morning Routine" }]
-- A "sub_recipe_id" field on each child node pointing to the sub-recipe's UUID`;
+- A "sub_recipe_id" field on each child node pointing to the sub-recipe's UUID
+
+TRIGGER NODES (v3.0): If the very first action in the narrative represents waiting for an external asynchronous event to occur (e.g., "Monitor my inbox", "When I receive a Slack message", "When a file is uploaded"), mark that specific script_node with: "is_trigger": true
+Only the FIRST event-listener node should be a trigger. Downstream reaction nodes are normal nodes.`;
   }
 
   // v2.0 Phase 2: Inject episodic memories as global preferences
@@ -284,7 +293,7 @@ SUB-RECIPES: If the user groups multiple steps into a named block (e.g., "Mornin
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: _localLLMModel,
+        model: _localLLMModels.parser,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: text },
@@ -321,7 +330,7 @@ SUB-RECIPES: If the user groups multiple steps into a named block (e.g., "Mornin
         }
       }
 
-      self.postMessage({ type: 'hud', text: `> ${_localLLMModel} parsed successfully.` });
+      self.postMessage({ type: 'hud', text: `> 🧠 Parser (${_localLLMModels.parser}) compiled successfully.` });
       return parsed;
     } catch (parseErr) {
       self.postMessage({ type: 'hud', text: `> LLM returned invalid JSON. Falling back to heuristic.` });
@@ -370,7 +379,7 @@ Apply the Director's Note and return the complete mutated recipe JSON.`;
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: _localLLMModel,
+        model: _localLLMModels.mutator,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userMsg },
@@ -402,7 +411,7 @@ Apply the Director's Note and return the complete mutated recipe JSON.`;
         return mutateDag(recipe, divergenceLog, directorsNote);
       }
 
-      self.postMessage({ type: 'hud', text: `> ${_localLLMModel} mutation successful (${preserved}/${originalIds.size} UUIDs preserved).` });
+      self.postMessage({ type: 'hud', text: `> 🧬 Mutator (${_localLLMModels.mutator}) mutation successful (${preserved}/${originalIds.size} UUIDs preserved).` });
       return mutated;
     } catch (parseErr) {
       self.postMessage({ type: 'hud', text: `> LLM returned invalid JSON. Falling back.` });

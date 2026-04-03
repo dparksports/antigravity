@@ -142,6 +142,18 @@ export class DAGRenderer {
           'overlay-opacity': 0.08,
         }
       },
+      // v3.0: Trigger node (event-driven daemon — "always listening")
+      {
+        selector: 'node[?isTrigger]',
+        style: {
+          'border-color': '#d946ef',
+          'border-width': 3,
+          'border-style': 'double',
+          'background-color': 'rgba(217, 70, 239, 0.1)',
+          'overlay-color': '#d946ef',
+          'overlay-opacity': 0.06,
+        }
+      },
       // P6: Sub-Recipe compound parent node
       {
         selector: 'node[?isSubRecipe]',
@@ -332,7 +344,7 @@ export class DAGRenderer {
         data: {
           id: node.id,
           // Patch 2: Hydrate 🛑 prefix on re-render so breakpoints survive undo/redo/jump
-          label: (node.isBreakpoint ? '🛑 ' : '') + (node.mcp_tool && node.idempotent === false ? '🔒 ' : '') + this._truncateLabel(node.action),
+          label: (node.is_trigger ? '📡 ' : '') + (node.isBreakpoint ? '🛑 ' : '') + (node.mcp_tool && node.idempotent === false ? '🔒 ' : '') + this._truncateLabel(node.action),
           fullAction: node.action,
           originQuote: node.origin_quote,
           isAssumption: node.is_assumption,
@@ -348,6 +360,8 @@ export class DAGRenderer {
           parent: node.sub_recipe_id || undefined,
           // v2.0: Breakpoint state (survives re-render)
           isBreakpoint: !!node.isBreakpoint,
+          // v3.0: Trigger node (event-driven daemon)
+          isTrigger: !!node.is_trigger,
         }
       });
     }
