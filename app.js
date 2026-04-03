@@ -1348,6 +1348,8 @@ function setupTopBarEvents() {
       originalRecipe = structuredClone(currentRecipe);
       renderer.render(currentRecipe);
       updateInspector(currentRecipe);
+      // Trap 18 fix: Sync CodeMirror text editor to the checked-out branch
+      editor.setText(rebuildNarrativeText(currentRecipe));
       refreshBranchSelector();
       showToast(`Switched to branch: ${branchName}`, 'success');
       updateHUD(`> Checked out branch: ${branchName}`);
@@ -1421,7 +1423,13 @@ function setupCanvasEvents() {
   // Accept mutation (Stage 5)
   document.getElementById('btn-accept-mutation')?.addEventListener('click', () => {
     if (window._pendingMutation) {
+      // Trap 17 fix: Force column selection when Shadow Simulation has multiple variants
+      if (window._pendingMutation.variants && window._pendingMutation.variants.length > 1) {
+        showToast('Please select a specific timeline from the columns below.', 'warning', 3000);
+        return;
+      }
       currentRecipe = window._pendingMutation.mutatedRecipe;
+      originalRecipe = structuredClone(currentRecipe);
       ledger.snapshot(currentRecipe, 'Director\'s Note applied');
       renderer.render(currentRecipe);
       updateInspector(currentRecipe);

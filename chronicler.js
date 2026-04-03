@@ -573,6 +573,13 @@ export class Chronicler {
    * @param {string|null} nodeId - Optional: validate that the webhook targets the correct trigger
    */
   resumeEvent(eventPayload = {}, nodeId = null) {
+    // Trap 19 fix: Abort if the engine is not actively awaiting an event.
+    // Without this, stale webhooks corrupt the ContextBus before execute() clears _triggerFired.
+    if (!this._eventResolver) {
+      console.warn('[WEBHOOK] Event received but engine is not listening. Dropping payload.');
+      return;
+    }
+
     // Store event data in ContextBus so downstream nodes can access it
     if (eventPayload && this._currentRecipe) {
       const triggerNode = this._currentRecipe.script_nodes?.find(n => n.is_trigger);

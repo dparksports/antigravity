@@ -183,6 +183,11 @@ export class Ledger {
     if (!current || !current.parentId) return null;
 
     this._headId = current.parentId;
+
+    // Trap 16 fix: Keep branch pointer attached to HEAD
+    this._branches.set(this._currentBranch, this._headId);
+    this._persistBranches();
+
     this._persist();
 
     const parent = this._snapshotMap.get(this._headId);
@@ -259,6 +264,11 @@ export class Ledger {
     // Pick the most recently created child
     const lastChildId = current.childIds[current.childIds.length - 1];
     this._headId = lastChildId;
+
+    // Trap 16 fix: Keep branch pointer attached to HEAD
+    this._branches.set(this._currentBranch, this._headId);
+    this._persistBranches();
+
     this._persist();
 
     const child = this._snapshotMap.get(lastChildId);
@@ -272,6 +282,11 @@ export class Ledger {
   jumpTo(snapshotId) {
     if (!this._snapshotMap.has(snapshotId)) return null;
     this._headId = snapshotId;
+
+    // Trap 16 fix: Keep branch pointer attached to HEAD
+    this._branches.set(this._currentBranch, this._headId);
+    this._persistBranches();
+
     this._persist();
     return deepClone(this._snapshotMap.get(snapshotId).recipe);
   }
