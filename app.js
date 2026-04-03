@@ -321,6 +321,22 @@ async function initModules() {
     editor.setIdle();
     showToast('Parser error', 'error');
   };
+
+  // Trap 3 fix: Auto-hydrate worker with saved LLM settings on F5 refresh.
+  // Without this, the worker silently reverts to 'heuristic' mode after reload,
+  // breaking auto-heals and Director's Notes.
+  const savedEndpoint = localStorage.getItem('antigravity_local_llm_endpoint');
+  const savedModel = localStorage.getItem('antigravity_local_llm_model');
+  if (savedEndpoint) {
+    worker.postMessage({
+      type: 'set_engine',
+      engine: 'local_llm',
+      endpoint: savedEndpoint,
+      model: savedModel || 'llama3',
+    });
+    const engineLabel = document.getElementById('setting-engine');
+    if (engineLabel) engineLabel.textContent = `Local LLM (${savedModel || 'llama3'})`;
+  }
 }
 
 // ══════════════════════════════════════════════════════════════

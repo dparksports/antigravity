@@ -61,6 +61,7 @@ export class Chronicler {
     this._isRunning = true;
     this._isPaused = false;
     this._currentRecipe = recipe; // v2.0 P3: Stash for resumeAutonomy() access
+    this._healTracker = new Set(); // Trap 1 fix: Ephemeral heal state (never persisted to snapshots)
 
     // ── P2 PATCH 1: TELEMETRY STITCHING ──
     // Hydrate from historical log instead of generating fake events
@@ -250,7 +251,10 @@ export class Chronicler {
           });
 
           if (mcpResult.success) {
-            actionTaken = `[REAL-WORLD: ${node.mcp_tool}] Executed`;
+            // Trap 2 fix: Flag healed nodes in telemetry for Director transparency
+            const healPrefix = node._wasHealed ? '[🤖 AUTO-HEALED] ' : '';
+            delete node._wasHealed;
+            actionTaken = `${healPrefix}[REAL-WORLD: ${node.mcp_tool}] Executed`;
             divergenceFlag = false;
             executionStatus = 'executed';
             mcpToolResult = mcpResult.result;
@@ -271,8 +275,10 @@ export class Chronicler {
           } else {
             // ── v2.0 P3: AUTONOMOUS HEALING ATTEMPT ──
             // If the tool fails and we haven't retried yet, ask the LLM to auto-correct.
-            if (!node._healRetryCount) {
-              node._healRetryCount = 1;
+            // Trap 1 fix: Use ephemeral Set instead of mutating node directly
+            // (node mutations persist to DurableCache snapshots → poisoned on Undo/Redo)
+            if (!this._healTracker.has(node.id)) {
+              this._healTracker.add(node.id);
               this._onAwaitingAutonomy?.(node, mcpResult.error, this.world.getState().context_bus);
 
               // Suspend execution until resumeAutonomy() is called
@@ -285,9 +291,9 @@ export class Chronicler {
               if (node._healedParams) {
                 node.parameters = node._healedParams;
                 delete node._healedParams;
+                // Trap 2 fix: Flag for telemetry transparency
+                node._wasHealed = true;
                 // FIX: Rewind the actual loop index, NOT _stepIndex.
-                // _stepIndex hasn't incremented yet (it's at the bottom of the loop),
-                // and for...of iterators can't rewind. i-- on an indexed loop can.
                 i--;
                 continue; // Loop back to retry the EXACT SAME node
               }
@@ -492,14 +498,13 @@ export class Chronicler {
    */
   resumeAutonomy(newParameters) {
     if (newParameters) {
-      // Stash on the node; the retry loop will pick it up
-      // We can't just set node.parameters here because the loop holds a reference
-      // We need a way to signal back. Use a temp property.
-      // The node reference in the loop IS the same object, so this works:
+      // Stash on the node; the retry loop will pick it up.
+      // Trap 1 fix: Use _healTracker Set to find the node awaiting heal
+      // (instead of the old _healRetryCount which polluted the recipe snapshot).
       const nodes = this._currentRecipe?.script_nodes;
       if (nodes) {
         for (const n of nodes) {
-          if (n._healRetryCount && !n._healedParams) {
+          if (this._healTracker.has(n.id) && !n._healedParams) {
             n._healedParams = newParameters;
             break;
           }

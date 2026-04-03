@@ -155,8 +155,14 @@ Return the corrected parameters JSON object:`;
 
       const data = await resp.json();
       const raw = data.choices?.[0]?.message?.content || '';
-      const cleaned = raw.replace(/```json?\s*/g, '').replace(/```/g, '').trim();
-      const parsed = JSON.parse(cleaned);
+
+      // Trap 4 fix: Use the existing robust JSON extractor instead of fragile regex.
+      // safeParseLLMJSON handles markdown code fences, conversational preamble, etc.
+      const parsed = safeParseLLMJSON(raw);
+      if (!parsed) {
+        self.postMessage({ type: 'heal_result', newParameters: null, healError: 'LLM failed to return valid JSON' });
+        return;
+      }
 
       self.postMessage({ type: 'hud', text: '> 🤖 Auto-Heal: Parameters corrected. Retrying…' });
       self.postMessage({ type: 'heal_result', newParameters: parsed });
