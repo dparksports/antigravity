@@ -92,7 +92,9 @@ export class Chronicler {
       ? new Set(this._executionLog.map(e => e.matched_step_id))
       : new Set();
 
-    for (const nodeId of order) {
+    // ── FIX: Use indexed loop so auto-heal can rewind with i-- ──
+    for (let i = 0; i < order.length; i++) {
+      const nodeId = order[i];
       if (!this._isRunning) break;
 
       while (this._isPaused && this._isRunning) {
@@ -283,8 +285,11 @@ export class Chronicler {
               if (node._healedParams) {
                 node.parameters = node._healedParams;
                 delete node._healedParams;
-                this._stepIndex--; // Rewind to re-execute this same node
-                continue; // Loop back to retry
+                // FIX: Rewind the actual loop index, NOT _stepIndex.
+                // _stepIndex hasn't incremented yet (it's at the bottom of the loop),
+                // and for...of iterators can't rewind. i-- on an indexed loop can.
+                i--;
+                continue; // Loop back to retry the EXACT SAME node
               }
             }
 
