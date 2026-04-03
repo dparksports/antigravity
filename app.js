@@ -512,6 +512,14 @@ function setupEngineBay() {
           if (msg.type === 'tool_result') {
             console.log('[MCP] Tool result:', msg);
           }
+
+          // v4.0 P1: Live WebHook Ingress — auto-resume trigger nodes
+          if (msg.type === 'webhook_event') {
+            console.log('[WEBHOOK] Event received for node:', msg.nodeId);
+            updateHUD(`> 📡 WebHook received — resuming trigger ${msg.nodeId?.slice(0, 8)}…`);
+            showToast('📡 WebHook event received!', 'success', 2000);
+            chronicler.resumeEvent(msg.payload || {});
+          }
         } catch (e) {
           console.error('[MCP] Parse error:', e);
         }
@@ -686,68 +694,116 @@ function handleWorkerMessage(e) {
 
   // ── Fix #2: Handle UUID-preserving DAG mutation results ──
   else if (type === 'mutation_result') {
-    if (recipe) {
-      const mutatedRecipe = recipe;
+    const recipes = e.data.recipes || (recipe ? [recipe] : []);
+    if (recipes.length === 0) return;
 
-      // P2: Check if this mutation is from a HITL resume
-      if (window._pendingResumeCursor) {
-        const resumeCursor = window._pendingResumeCursor;
-        window._pendingResumeCursor = null;
+    // P2: Check if this mutation is from a HITL resume
+    if (window._pendingResumeCursor) {
+      const resumeCursor = window._pendingResumeCursor;
+      window._pendingResumeCursor = null;
 
-        // PATCH 3: Safely clear cursor ONLY upon verified successful mutation
-        ledger.clearExecutionCursor();
+      ledger.clearExecutionCursor();
 
-        // Apply the mutated recipe directly and resume execution
-        currentRecipe = mutatedRecipe;
-        renderer.render(currentRecipe);
-        updateInspector(currentRecipe);
-        ledger.snapshot(currentRecipe, 'HITL Resume: Director\'s Note applied');
+      currentRecipe = recipes[0];
+      renderer.render(currentRecipe);
+      updateInspector(currentRecipe);
+      ledger.snapshot(currentRecipe, 'HITL Resume: Director\'s Note applied');
 
-        showToast('DAG mutated — resuming execution from checkpoint', 'success', 3000);
-        updateHUD(`> Resuming execution from node ${resumeCursor.nodeId}…`);
+      showToast('DAG mutated — resuming execution from checkpoint', 'success', 3000);
+      updateHUD(`> Resuming execution from node ${resumeCursor.nodeId}…`);
 
-        // Re-enter execution mode with fast-forward
-        setMode(MODES.STUDIO);
-        updateStage(3);
-        renderChaosDeck();
-        showExecutionProgress();
+      setMode(MODES.STUDIO);
+      updateStage(3);
+      renderChaosDeck();
+      showExecutionProgress();
 
-        // Resume from checkpoint — pass full cursor for telemetry stitching
-        setTimeout(async () => {
-          await chronicler.execute(currentRecipe, resumeCursor);
-        }, 500);
+      setTimeout(async () => {
+        await chronicler.execute(currentRecipe, resumeCursor);
+      }, 500);
 
-        return;
-      }
+      return;
+    }
 
-      // Standard mutation flow: Generate Retroactive Diff
+    // v4.0 P2: Shadow Simulation — generate diffs for each variant
+    const variants = recipes.map((mutatedRecipe, i) => {
       const diff = continuity.generateRetroactiveDiff(
         originalRecipe || currentRecipe,
         mutatedRecipe,
         chronicler.executionLog,
         null
       );
+      const fixedCount = diff.filter(d => d.hypotheticalStatus === 'fixed').length;
+      const brokenCount = diff.filter(d => d.hypotheticalStatus === 'broken').length;
+      const changedNodes = diff.filter(d => d.wasChanged).length;
+      return { recipe: mutatedRecipe, diff, fixedCount, brokenCount, changedNodes, index: i };
+    });
 
-      // Render diff with Onion Skinning
-      setMode(MODES.DIRECTORS_CUT);
-      updateStage(5);
-      const diffContainer = document.getElementById('retro-diff-content');
-      if (diffContainer) {
-        continuity.renderDiff(diff, diffContainer);
+    setMode(MODES.DIRECTORS_CUT);
+    updateStage(5);
+
+    const diffContainer = document.getElementById('retro-diff-content');
+    if (diffContainer) {
+      if (variants.length === 1) {
+        // Single variant: use original rendering
+        continuity.renderDiff(variants[0].diff, diffContainer);
+        window._pendingMutation = { mutatedRecipe: variants[0].recipe, diff: variants[0].diff };
+      } else {
+        // v4.0 Multi-variant: 3-column timeline selector
+        const labels = ['🎯 Conservative', '⚡ Balanced', '🚀 Creative'];
+        diffContainer.innerHTML = `
+          <div style="display: grid; grid-template-columns: repeat(${variants.length}, 1fr); gap: 12px; margin-bottom: 16px;">
+            ${variants.map((v, i) => `
+              <div class="shadow-variant" data-variant="${i}" style="
+                background: var(--bg-elevated); border: 1px solid var(--edge-color);
+                border-radius: 10px; padding: 16px; cursor: pointer;
+                transition: all 0.2s; position: relative;
+              " onmouseover="this.style.borderColor='var(--accent-primary)';this.style.transform='translateY(-2px)'"
+                 onmouseout="this.style.borderColor='var(--edge-color)';this.style.transform='none'">
+                <div style="font-weight: 600; font-size: 0.9rem; margin-bottom: 8px;">${labels[i] || `Timeline ${i + 1}`}</div>
+                <div style="display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
+                  <span style="font-size: 0.75rem; background: rgba(34,197,94,0.15); color: #22c55e; padding: 2px 8px; border-radius: 999px;">✓ ${v.fixedCount} fixed</span>
+                  ${v.brokenCount > 0 ? `<span style="font-size: 0.75rem; background: rgba(239,68,68,0.15); color: #ef4444; padding: 2px 8px; border-radius: 999px;">✕ ${v.brokenCount} broken</span>` : ''}
+                  <span style="font-size: 0.75rem; background: rgba(99,102,241,0.15); color: #818cf8; padding: 2px 8px; border-radius: 999px;">Δ ${v.changedNodes} changed</span>
+                </div>
+                <div style="font-size: 0.8rem; color: var(--text-muted); max-height: 120px; overflow-y: auto;">
+                  ${v.diff.filter(d => d.wasChanged).map(d => `
+                    <div style="padding: 4px 0; border-bottom: 1px solid var(--edge-color);">
+                      <span style="text-decoration: line-through; opacity: 0.5;">${d.originalAction}</span><br>
+                      <span style="color: #22c55e;">→ ${d.mutatedAction}</span>
+                    </div>
+                  `).join('') || '<p style="opacity: 0.5; font-style: italic;">No structural changes</p>'}
+                </div>
+                <button class="btn btn-primary btn-commit-timeline" data-variant="${i}" style="width: 100%; margin-top: 12px; justify-content: center; font-size: 0.8rem;">
+                  Commit to this Timeline
+                </button>
+              </div>
+            `).join('')}
+          </div>
+        `;
+
+        // Wire commit buttons
+        diffContainer.querySelectorAll('.btn-commit-timeline').forEach(btn => {
+          btn.addEventListener('click', (evt) => {
+            const idx = parseInt(evt.target.dataset.variant, 10);
+            const chosen = variants[idx];
+            currentRecipe = chosen.recipe;
+            renderer.render(currentRecipe);
+            updateInspector(currentRecipe);
+            ledger.snapshot(currentRecipe, `Shadow Simulation: Timeline ${idx + 1} committed`);
+            setMode(MODES.STUDIO);
+            showToast(`Timeline ${idx + 1} committed`, 'success');
+          });
+        });
+
+        window._pendingMutation = { mutatedRecipe: variants[0].recipe, diff: variants[0].diff, variants };
       }
-
-      // Speak the summary
-      if (voice.available) {
-        const fixedCount = diff.filter(d => d.hypotheticalStatus === 'fixed').length;
-        if (fixedCount > 0) {
-          voice.speak(`The Director's Note would have fixed ${fixedCount} divergence${fixedCount > 1 ? 's' : ''}. Review the shadow simulation.`);
-        }
-      }
-
-      // Store pending mutation for accept/undo
-      window._pendingMutation = { mutatedRecipe, diff };
-      showToast('Director\'s Note processed — review the Retroactive Diff', 'info');
     }
+
+    if (voice.available && variants[0]?.fixedCount > 0) {
+      voice.speak(`${variants.length} timeline${variants.length > 1 ? 's' : ''} generated. ${variants[0].fixedCount} divergence${variants[0].fixedCount > 1 ? 's' : ''} would be fixed.`);
+    }
+
+    showToast(`${variants.length} timeline(s) ready — review the Shadow Simulation`, 'info');
   }
 
   // v2.0 P3: Handle Autonomous Healing result from worker
@@ -1195,6 +1251,19 @@ function updateStage(stage) {
 // ══════════════════════════════════════════════════════════════
 // JSON INSPECTOR
 // ══════════════════════════════════════════════════════════════
+// v4.0 P3: BRANCH SELECTOR HYDRATION
+// ══════════════════════════════════════════════════════════════
+
+function refreshBranchSelector() {
+  const sel = document.getElementById('branch-selector');
+  if (!sel) return;
+  const branches = ledger.getBranches();
+  sel.innerHTML = branches.map(b =>
+    `<option value="${b.name}" ${b.isCurrent ? 'selected' : ''}>${b.name}${b.isCurrent ? ' ●' : ''}</option>`
+  ).join('');
+}
+
+// ══════════════════════════════════════════════════════════════
 
 function updateInspector(data) {
   const el = document.getElementById('json-output');
@@ -1263,6 +1332,38 @@ function setupTopBarEvents() {
       resetAll();
     }
   });
+
+  // v4.0 P3: Branch Selector
+  document.getElementById('branch-selector')?.addEventListener('change', (e) => {
+    const branchName = e.target.value;
+    const result = ledger.checkoutBranch(branchName);
+    if (result) {
+      currentRecipe = result.recipe;
+      renderer.render(currentRecipe);
+      updateInspector(currentRecipe);
+      showToast(`Switched to branch: ${branchName}`, 'success');
+      updateHUD(`> Checked out branch: ${branchName}`);
+    } else {
+      showToast(`Branch '${branchName}' has no snapshots yet`, 'warning');
+    }
+  });
+
+  // v4.0 P3: New Branch Button
+  document.getElementById('btn-new-branch')?.addEventListener('click', () => {
+    const name = prompt('New branch name (e.g., feature/morning-routine):');
+    if (!name || !name.trim()) return;
+    const cleaned = name.trim().replace(/\s+/g, '-').toLowerCase();
+    const result = ledger.createBranch(cleaned);
+    if (result.success) {
+      refreshBranchSelector();
+      showToast(`Branch '${cleaned}' created`, 'success');
+      updateHUD(`> Created branch: ${cleaned}`);
+    } else {
+      showToast(result.error, 'warning');
+    }
+  });
+
+  refreshBranchSelector();
 
   // Live parse toggle
   document.getElementById('toggle-live-parse')?.addEventListener('click', (e) => {

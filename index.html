@@ -43,6 +43,18 @@
     </div>
     
     <div class="actions">
+      <!-- v4.0 P3: Branch Selector -->
+      <div style="display: flex; align-items: center; gap: 4px; margin-right: 8px;">
+        <select id="branch-selector" title="Switch branch" style="
+          background: var(--bg-elevated); color: var(--text-primary);
+          border: 1px solid var(--edge-color); border-radius: 6px;
+          padding: 4px 8px; font-size: 0.75rem; font-family: inherit;
+          cursor: pointer; min-width: 90px;
+        ">
+          <option value="main">main</option>
+        </select>
+        <button class="btn-icon" id="btn-new-branch" title="New Branch" style="font-size: 0.85rem; width: 24px; height: 24px;">+</button>
+      </div>
       <button class="btn-icon" id="btn-settings" title="Settings">⚙</button>
       <button class="btn-icon" id="btn-new" title="New Narrative">✦</button>
     </div>

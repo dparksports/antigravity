@@ -99,19 +99,39 @@ self.onmessage = async function(e) {
     try {
       self.postMessage({ type: 'hud', text: '> Processing Director\'s Note…' });
 
-      let mutated;
+      let mutations;
 
       if (_engineMode === 'local_llm' && _localLLMEndpoint) {
-        // v1.2: AI-powered mutation via local LLM
-        self.postMessage({ type: 'hud', text: `> 🧬 Mutator (${_localLLMModels.mutator}) applying Director's Note…` });
-        mutated = await mutateViaLocalLLM(recipe, divergenceLog, directorsNote, memories);
+        // v4.0 P2: Shadow Simulation — fire 3 parallel mutations
+        self.postMessage({ type: 'hud', text: `> 🧬 Mutator (${_localLLMModels.mutator}) generating 3 shadow timelines…` });
+
+        const variants = await Promise.allSettled([
+          mutateViaLocalLLM(recipe, divergenceLog, directorsNote, memories, 0.1),
+          mutateViaLocalLLM(recipe, divergenceLog, directorsNote, memories, 0.5),
+          mutateViaLocalLLM(recipe, divergenceLog, directorsNote, memories, 0.8),
+        ]);
+
+        mutations = variants
+          .filter(v => v.status === 'fulfilled' && v.value)
+          .map(v => v.value);
+
+        // Fall back to single heuristic if all LLM calls failed
+        if (mutations.length === 0) {
+          mutations = [mutateDag(recipe, divergenceLog, directorsNote)];
+        }
       } else {
-        mutated = mutateDag(recipe, divergenceLog, directorsNote);
+        mutations = [mutateDag(recipe, divergenceLog, directorsNote)];
       }
 
-      self.postMessage({ type: 'hud', text: '> DAG mutated. Injecting data lineage…' });
-      injectDataFlowEdges(mutated);
-      self.postMessage({ type: 'mutation_result', recipe: mutated });
+      // Inject data lineage into each variant
+      for (const m of mutations) { injectDataFlowEdges(m); }
+
+      self.postMessage({ type: 'hud', text: `> ${mutations.length} timeline(s) generated.` });
+      self.postMessage({
+        type: 'mutation_result',
+        recipe: mutations[0],  // backward compat
+        recipes: mutations,    // v4.0: all variants
+      });
     } catch (err) {
       self.postMessage({ type: 'error', error: err.message });
     }
@@ -346,13 +366,14 @@ Only the FIRST event-listener node should be a trigger. Downstream reaction node
 // v1.2 P1: LOCAL LLM DAG MUTATION
 // ══════════════════════════════════════════════════════════════
 
-async function mutateViaLocalLLM(recipe, divergenceLog, directorsNote, memories = []) {
+async function mutateViaLocalLLM(recipe, divergenceLog, directorsNote, memories = [], temperature = 0.1) {
   let systemPrompt = `You are a DAG Mutation Engine. You will receive:
 1. A JSON Semantic Recipe (the current DAG)
 2. A divergence log (what went wrong during execution)
 3. A Director's Note (the human's fix instruction)
 
 Your job: Apply the Director's Note to the recipe JSON. Return the COMPLETE modified recipe JSON.
+${temperature > 0.3 ? '\nBe CREATIVE with your approach. Consider alternative strategies like adding new compensating steps, relaxing constraints, or restructuring the flow.' : ''}
 
 CRITICAL RULES:
 - PRESERVE ALL EXISTING node "id" and ingredient "id" fields EXACTLY. Do NOT change any UUIDs.
@@ -384,7 +405,7 @@ Apply the Director's Note and return the complete mutated recipe JSON.`;
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userMsg },
         ],
-        temperature: 0.1,
+        temperature,
         max_tokens: 8192,
       }),
     });

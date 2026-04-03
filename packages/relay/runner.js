@@ -380,104 +380,154 @@ function evaluateCondition(conditionStr, worldState) {
 }
 
 // ══════════════════════════════════════════════════════════════
-// v3.0 PHASE 3: DAEMON POLLING LOOP (Event-Driven)
+// v4.0 PHASE 1: DAEMON LOOP (Push-Based WebHook + Polling Fallback)
 // ══════════════════════════════════════════════════════════════
 
 const POLLING_INTERVAL_MS = parseInt(process.env.POLLING_INTERVAL || '30000', 10);
+const RELAY_WS_URL = process.env.RELAY_WS_URL || 'ws://localhost:8080';
+
+/**
+ * Execute the remainder of the DAG (everything after the trigger node).
+ */
+async function executeRestOfDAG(nodes, order, world) {
+  const restOrder = order.slice(1);
+  let lastIfConditionMet = true;
+
+  for (const nodeId of restOrder) {
+    const node = nodes.find(n => n.id === nodeId);
+    if (!node) continue;
+
+    // Branch pruning
+    if (node.condition) {
+      if (node.condition.type === 'else' && lastIfConditionMet) {
+        log('[PRUNE]', C.gray, `Branch not taken: ${node.action}`);
+        continue;
+      }
+      if (node.condition.type === 'if') {
+        const condResult = evaluateCondition(node.condition.condition, world.state);
+        lastIfConditionMet = condResult;
+        if (!condResult) {
+          log('[PRUNE]', C.yellow, `Condition false: ${node.condition.condition}`);
+          continue;
+        }
+      }
+    }
+
+    if (node.mcp_tool) {
+      log('[EXEC]', C.cyan, `${C.bold}${node.mcp_tool}${C.reset}${C.cyan} → ${node.action}`);
+      const result = executeTool(node.mcp_tool, node.parameters || {});
+      if (result.success) {
+        log('[  ✓ ]', C.green, result.result.message);
+        world.state.context_bus[node.id] = { output: result.result };
+      } else {
+        log('[  ✕ ]', C.red, `Tool failed: ${result.error}`);
+      }
+    } else {
+      log('[EXEC]', C.blue, node.action);
+      const eval_ = world.evaluateAction(node.action, node.required_ingredients);
+      if (eval_.canExecute) {
+        log('[  ✓ ]', C.green, 'Executed');
+      } else {
+        log('[  ✕ ]', C.red, `Divergence: ${eval_.suggestedDivergence}`);
+      }
+    }
+  }
+
+  // CRITICAL: Clear ContextBus to prevent memory leaks across daemon cycles
+  world.state.context_bus = {};
+  world.persist();
+}
 
 async function daemonLoop(triggerNode, nodes, edges, order, world) {
   let cycleCount = 0;
 
-  async function tick() {
-    cycleCount++;
-    const ts = new Date().toISOString().slice(11, 19);
-    log('[POLL]', C.dim, `Cycle #${cycleCount} — polling ${triggerNode.mcp_tool || triggerNode.action}…`);
+  // v4.0: Try WebSocket push-based daemon first
+  let wsAvailable = false;
+  try {
+    // Dynamic import of ws package (optional dependency)
+    const { default: WebSocket } = await import('ws');
 
-    // Execute ONLY the trigger node via MCP
-    let eventData = null;
-    if (triggerNode.mcp_tool) {
-      const result = executeTool(triggerNode.mcp_tool, triggerNode.parameters || {});
-      if (result.success && result.result?.data) {
-        eventData = result.result;
-      }
-    }
+    log('[DAEMON]', C.cyan, `Connecting to relay at ${RELAY_WS_URL}…`);
 
-    if (!eventData) {
-      log('[POLL]', C.dim, `No new events. Sleeping ${POLLING_INTERVAL_MS / 1000}s…`);
-      return; // Wait for next tick
-    }
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket(RELAY_WS_URL);
+      const timeout = setTimeout(() => { ws.close(); reject(new Error('WS timeout')); }, 5000);
 
-    // ── Event fired! Execute the rest of the DAG ──
-    log('[EVENT]', C.magenta, `${C.bold}🔔 Event received!${C.reset}`);
+      ws.on('open', () => {
+        clearTimeout(timeout);
+        wsAvailable = true;
+        log('[DAEMON]', C.green, `${C.bold}WebSocket connected — push mode active${C.reset}`);
+        log('[DAEMON]', C.green, `Listening for POST /webhook/${triggerNode.id.slice(0, 8)}…`);
+        console.log('');
 
-    // Store trigger output in ContextBus
-    world.state.context_bus[triggerNode.id] = { output: eventData };
+        ws.on('message', async (data) => {
+          try {
+            const msg = JSON.parse(data.toString());
+            if (msg.type === 'webhook_event') {
+              cycleCount++;
+              log('[EVENT]', C.magenta, `${C.bold}🔔 WebHook received! (cycle #${cycleCount})${C.reset}`);
 
-    // Execute remaining nodes (skip the trigger)
-    const restOrder = order.slice(1);
-    let lastIfConditionMet = true;
+              // Store trigger output in ContextBus
+              world.state.context_bus[triggerNode.id] = { output: msg.payload || {} };
 
-    for (const nodeId of restOrder) {
-      const node = nodes.find(n => n.id === nodeId);
-      if (!node) continue;
-
-      // Branch pruning
-      if (node.condition) {
-        if (node.condition.type === 'else' && lastIfConditionMet) {
-          log('[PRUNE]', C.gray, `Branch not taken: ${node.action}`);
-          continue;
-        }
-        if (node.condition.type === 'if') {
-          const condResult = evaluateCondition(node.condition.condition, world.state);
-          lastIfConditionMet = condResult;
-          if (!condResult) {
-            log('[PRUNE]', C.yellow, `Condition false: ${node.condition.condition}`);
-            continue;
+              await executeRestOfDAG(nodes, order, world);
+              log('[CYCLE]', C.green, `${C.bold}Daemon cycle #${cycleCount} complete. Awaiting next event…${C.reset}`);
+              console.log('');
+            }
+          } catch (err) {
+            log('[ERR]', C.red, `Event processing error: ${err.message}`);
           }
+        });
+
+        ws.on('close', () => {
+          log('[DAEMON]', C.yellow, 'WebSocket disconnected. Exiting.');
+          process.exit(0);
+        });
+
+        // Never resolve — daemon runs forever
+      });
+
+      ws.on('error', (err) => {
+        clearTimeout(timeout);
+        reject(err);
+      });
+    });
+  } catch (wsErr) {
+    // Fallback to polling if no ws package or relay unavailable
+    log('[DAEMON]', C.yellow, `WebSocket unavailable (${wsErr.message}). Falling back to polling…`);
+    console.log('');
+
+    async function tick() {
+      cycleCount++;
+      log('[POLL]', C.dim, `Cycle #${cycleCount} — polling ${triggerNode.mcp_tool || triggerNode.action}…`);
+
+      let eventData = null;
+      if (triggerNode.mcp_tool) {
+        const result = executeTool(triggerNode.mcp_tool, triggerNode.parameters || {});
+        if (result.success && result.result?.data) {
+          eventData = result.result;
         }
       }
 
-      if (node.mcp_tool) {
-        log('[EXEC]', C.cyan, `${C.bold}${node.mcp_tool}${C.reset}${C.cyan} → ${node.action}`);
-        const result = executeTool(node.mcp_tool, node.parameters || {});
-        if (result.success) {
-          log('[  ✓ ]', C.green, result.result.message);
-          world.state.context_bus[node.id] = { output: result.result };
-        } else {
-          log('[  ✕ ]', C.red, `Tool failed: ${result.error}`);
-        }
-      } else {
-        log('[EXEC]', C.blue, node.action);
-        const eval_ = world.evaluateAction(node.action, node.required_ingredients);
-        if (eval_.canExecute) {
-          log('[  ✓ ]', C.green, 'Executed');
-        } else {
-          log('[  ✕ ]', C.red, `Divergence: ${eval_.suggestedDivergence}`);
-        }
+      if (!eventData) {
+        log('[POLL]', C.dim, `No new events. Sleeping ${POLLING_INTERVAL_MS / 1000}s…`);
+        return;
       }
+
+      log('[EVENT]', C.magenta, `${C.bold}🔔 Event received!${C.reset}`);
+      world.state.context_bus[triggerNode.id] = { output: eventData };
+      await executeRestOfDAG(nodes, order, world);
+      log('[CYCLE]', C.green, `${C.bold}Daemon cycle #${cycleCount} complete. Resetting…${C.reset}`);
+      console.log('');
     }
 
-    // CRITICAL: Clear ContextBus to prevent memory leaks across daemon cycles
-    world.state.context_bus = {};
-    world.persist();
-    log('[CYCLE]', C.green, `${C.bold}Daemon cycle #${cycleCount} complete. Resetting…${C.reset}`);
-    console.log('');
+    await tick();
+    return new Promise(() => {
+      setInterval(async () => {
+        try { await tick(); } catch (err) { log('[ERR]', C.red, `Daemon tick error: ${err.message}`); }
+      }, POLLING_INTERVAL_MS);
+    });
   }
-
-  // Initial tick
-  await tick();
-
-  // Recurring poll
-  return new Promise(() => {
-    setInterval(async () => {
-      try {
-        await tick();
-      } catch (err) {
-        log('[ERR]', C.red, `Daemon tick error: ${err.message}`);
-      }
-    }, POLLING_INTERVAL_MS);
-    // Promise never resolves — daemon runs until process.exit / SIGINT
-  });
 }
 
 // ══════════════════════════════════════════════════════════════

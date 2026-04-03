@@ -66,6 +66,14 @@ export class Chronicler {
     this._currentRecipe = recipe; // v2.0 P3: Stash for resumeAutonomy() access
     this._healTracker = new Set(); // Trap 1 fix: Ephemeral heal state (never persisted to snapshots)
 
+    // v3.0 Pre-Flight: Clear ephemeral trigger states on fresh execution.
+    // Without this, _triggerFired survives across runs and bypasses AWAITING_EVENT.
+    if (!resumeCursor && recipe && recipe.script_nodes) {
+      for (const n of recipe.script_nodes) {
+        delete n._triggerFired;
+      }
+    }
+
     // ── P2 PATCH 1: TELEMETRY STITCHING ──
     // Hydrate from historical log instead of generating fake events
     if (resumeCursor) {

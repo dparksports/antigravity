@@ -158,7 +158,7 @@ function isOriginAllowed(origin) {
 const httpServer = http.createServer((req, res) => {
   // CORS headers for REST endpoints
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
   if (req.method === 'OPTIONS') {
@@ -182,6 +182,35 @@ const httpServer = http.createServer((req, res) => {
   if (req.url === '/health' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ status: 'ok', uptime: process.uptime() }));
+    return;
+  }
+
+  // v4.0 P1: POST /webhook/:nodeId — Live WebHook Ingress
+  const webhookMatch = req.url?.match(/^\/webhook\/([a-f0-9\-]{36})$/);
+  if (webhookMatch && req.method === 'POST') {
+    const nodeId = webhookMatch[1];
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    req.on('end', () => {
+      let payload = {};
+      try { payload = body ? JSON.parse(body) : {}; } catch (e) { /* raw body */ payload = { raw: body }; }
+
+      console.log(`[WEBHOOK] 📡 Received event for node ${nodeId.slice(0, 8)}…`);
+
+      // Broadcast to ALL connected WebSocket clients
+      const msg = JSON.stringify({ type: 'webhook_event', nodeId, payload });
+      let delivered = 0;
+      wss.clients.forEach(client => {
+        if (client.readyState === 1) { // OPEN
+          client.send(msg);
+          delivered++;
+        }
+      });
+      console.log(`[WEBHOOK] Broadcast to ${delivered} client(s)`);
+
+      res.writeHead(202, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ accepted: true, nodeId, clients: delivered }));
+    });
     return;
   }
 
@@ -288,16 +317,17 @@ function handleMessage(ws, msg) {
 httpServer.listen(PORT, () => {
   console.log('');
   console.log('  ╔══════════════════════════════════════════╗');
-  console.log('  ║     🚀 Antigravity MCP Relay v0.1.0     ║');
+  console.log('  ║     🚀 Antigravity MCP Relay v0.2.0     ║');
   console.log('  ╠══════════════════════════════════════════╣');
   console.log(`  ║  REST:      http://localhost:${PORT}       ║`);
   console.log(`  ║  WebSocket: ws://localhost:${PORT}         ║`);
   console.log(`  ║  Tools:     ${MCP_TOOLS.length} registered              ║`);
   console.log('  ╠══════════════════════════════════════════╣');
   console.log('  ║  Endpoints:                              ║');
-  console.log(`  ║    GET /capabilities  — MCP Handshake    ║`);
-  console.log(`  ║    GET /health        — Liveness check   ║`);
-  console.log('  ║    WS  /             — Tool execution    ║');
+  console.log(`  ║    GET  /capabilities  — MCP Handshake   ║`);
+  console.log(`  ║    GET  /health        — Liveness check  ║`);
+  console.log(`  ║    POST /webhook/:id   — Push events     ║`);
+  console.log('  ║    WS   /              — Tool execution  ║');
   console.log('  ╠══════════════════════════════════════════╣');
   console.log('  ║  Security: CSWSH Origin validation ON    ║');
   console.log('  ╚══════════════════════════════════════════╝');

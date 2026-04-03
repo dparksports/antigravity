@@ -37,6 +37,15 @@ export class Ledger {
       }
     }
 
+    // v4.0 P3: Branch Management (Git for Recipes)
+    const branchData = loadFromStorage('dag_branches');
+    this._branches = new Map(branchData?.entries || [['main', this._rootId]]);
+    this._currentBranch = branchData?.current || 'main';
+    // Ensure main always exists
+    if (!this._branches.has('main')) {
+      this._branches.set('main', this._rootId);
+    }
+
     // v2.0 P2: Episodic Memory — global Director preferences (cross-recipe RAG)
     this._episodicMemories = loadFromStorage('episodic_memories') || [];
   }
@@ -147,6 +156,10 @@ export class Ledger {
     // Advance HEAD
     this._headId = snap.id;
 
+    // v4.0 P3: Advance branch pointer
+    this._branches.set(this._currentBranch, snap.id);
+    this._persistBranches();
+
     // Enforce max size (prune oldest leaves, never prune ancestors of HEAD)
     this._enforceMaxSize();
 
@@ -168,6 +181,63 @@ export class Ledger {
 
     const parent = this._snapshotMap.get(this._headId);
     return parent ? deepClone(parent.recipe) : null;
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // v4.0 P3: BRANCH MANAGEMENT (Git for Recipes)
+  // ══════════════════════════════════════════════════════════════
+
+  /**
+   * Create a new branch at the current HEAD.
+   * @param {string} branchName - e.g., 'feature/morning-routine'
+   */
+  createBranch(branchName) {
+    if (this._branches.has(branchName)) {
+      return { success: false, error: `Branch '${branchName}' already exists` };
+    }
+    this._branches.set(branchName, this._headId);
+    this._currentBranch = branchName;
+    this._persistBranches();
+    return { success: true, branch: branchName, headId: this._headId };
+  }
+
+  /**
+   * Switch to a named branch. Returns the recipe at that branch's HEAD.
+   * @param {string} branchName
+   * @returns {{ recipe: Object, snapshotId: string } | null}
+   */
+  checkoutBranch(branchName) {
+    if (!this._branches.has(branchName)) return null;
+    const targetId = this._branches.get(branchName);
+    this._currentBranch = branchName;
+    this._headId = targetId;
+    this._persist();
+    this._persistBranches();
+
+    const snap = this._snapshotMap.get(targetId);
+    return snap ? { recipe: deepClone(snap.recipe), snapshotId: targetId } : null;
+  }
+
+  /**
+   * List all branches and their HEAD pointers.
+   * @returns {Array<{ name: string, headId: string, isCurrent: boolean }>}
+   */
+  getBranches() {
+    return Array.from(this._branches.entries()).map(([name, headId]) => ({
+      name,
+      headId,
+      isCurrent: name === this._currentBranch,
+    }));
+  }
+
+  getCurrentBranch() { return this._currentBranch; }
+
+  /** Persist branch state to storage */
+  _persistBranches() {
+    saveToStorage('dag_branches', {
+      entries: Array.from(this._branches.entries()),
+      current: this._currentBranch,
+    });
   }
 
   /**
