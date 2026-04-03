@@ -1,1 +1,5 @@
 node_modules/
+
+# Headless CLI Runner runtime state
+.antigravity_state.json
+.antigravity_cursor.json

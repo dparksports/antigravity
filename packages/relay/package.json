@@ -4,10 +4,12 @@
   "description": "Localhost MCP Relay for the Antigravity Storyboard Engine",
   "type": "module",
   "bin": {
-    "antigravity-relay": "./server.js"
+    "antigravity-relay": "./server.js",
+    "antigravity-run": "./runner.js"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "run": "node runner.js"
   },
   "dependencies": {
     "ws": "^8.16.0"
