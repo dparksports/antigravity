@@ -77,7 +77,8 @@ self.onmessage = async function(e) {
       // Trap #1 fix: Inject accurate startIndex/endIndex via indexOf
       injectAbsoluteOffsets(result, text);
 
-      self.postMessage({ type: 'hud', text: '> Recipe compiled. Sending to renderer…' });
+      self.postMessage({ type: 'hud', text: '> Recipe compiled. Injecting data lineage…' });
+      injectDataFlowEdges(result);
       self.postMessage({ type: 'result', recipe: result });
     } catch (err) {
       self.postMessage({ type: 'error', error: err.message });
@@ -102,7 +103,8 @@ self.onmessage = async function(e) {
         mutated = mutateDag(recipe, divergenceLog, directorsNote);
       }
 
-      self.postMessage({ type: 'hud', text: '> DAG mutated. UUIDs preserved.' });
+      self.postMessage({ type: 'hud', text: '> DAG mutated. Injecting data lineage…' });
+      injectDataFlowEdges(mutated);
       self.postMessage({ type: 'mutation_result', recipe: mutated });
     } catch (err) {
       self.postMessage({ type: 'error', error: err.message });
@@ -115,7 +117,7 @@ self.onmessage = async function(e) {
 
     if (_engineMode !== 'local_llm' || !_localLLMEndpoint) {
       // No LLM available — signal failure immediately
-      self.postMessage({ type: 'heal_result', newParameters: null, healError: 'No LLM connected for auto-heal' });
+      self.postMessage({ type: 'heal_result', nodeId: null, newParameters: null, healError: 'No LLM connected for auto-heal' });
       return;
     }
 
@@ -149,7 +151,7 @@ Return the corrected parameters JSON object:`;
       });
 
       if (!resp.ok) {
-        self.postMessage({ type: 'heal_result', newParameters: null, healError: `LLM HTTP ${resp.status}` });
+        self.postMessage({ type: 'heal_result', nodeId: node.id, newParameters: null, healError: `LLM HTTP ${resp.status}` });
         return;
       }
 
@@ -160,14 +162,14 @@ Return the corrected parameters JSON object:`;
       // safeParseLLMJSON handles markdown code fences, conversational preamble, etc.
       const parsed = safeParseLLMJSON(raw);
       if (!parsed) {
-        self.postMessage({ type: 'heal_result', newParameters: null, healError: 'LLM failed to return valid JSON' });
+        self.postMessage({ type: 'heal_result', nodeId: node.id, newParameters: null, healError: 'LLM failed to return valid JSON' });
         return;
       }
 
       self.postMessage({ type: 'hud', text: '> 🤖 Auto-Heal: Parameters corrected. Retrying…' });
-      self.postMessage({ type: 'heal_result', newParameters: parsed });
+      self.postMessage({ type: 'heal_result', nodeId: node.id, newParameters: parsed });
     } catch (healErr) {
-      self.postMessage({ type: 'heal_result', newParameters: null, healError: healErr.message });
+      self.postMessage({ type: 'heal_result', nodeId: node.id, newParameters: null, healError: healErr.message });
     }
   }
 };
@@ -180,6 +182,64 @@ function buildMemoryPromptBlock(memories) {
   if (!memories || memories.length === 0) return '';
   const rules = memories.map((m, i) => `${i + 1}. "${m.text}" (${m.savedAt})`).join('\n');
   return `\n\nGLOBAL DIRECTOR PREFERENCES (Episodic Memory):\nThe following are persistent rules the Director has established across all sessions. Proactively apply these historical constraints as 'ingredients' or modified behaviors to the generated recipe structure and conditions.\n${rules}`;
+}
+
+// ══════════════════════════════════════════════════════════════
+// v3.0 PHASE 1: DATA FLOW EDGE INJECTION
+// ══════════════════════════════════════════════════════════════
+
+/**
+ * Scan node parameters for {{uuid.output.key}} ContextBus templates.
+ * For each match, inject a data_flow edge into the recipe so the
+ * renderer can visualize the lexical scoping as dashed cyan lines.
+ * Existing control-flow edges are explicitly tagged.
+ */
+function injectDataFlowEdges(recipe) {
+  if (!recipe || !recipe.script_nodes || !recipe.edges) return recipe;
+
+  const nodeIds = new Set(recipe.script_nodes.map(n => n.id));
+  // UUID regex: matches {{<uuid>.output...}} templates
+  const templateRegex = /\{\{([a-f0-9\-]{36})\.output/gi;
+
+  // Tag existing edges as control_flow
+  for (const edge of recipe.edges) {
+    if (!edge.type) edge.type = 'control_flow';
+  }
+
+  // Build set of existing data-flow edges to prevent duplicates
+  const existingDataEdges = new Set(
+    recipe.edges.filter(e => e.type === 'data_flow').map(e => `${e.source}->${e.target}`)
+  );
+
+  for (const node of recipe.script_nodes) {
+    if (!node.parameters) continue;
+
+    const paramStr = JSON.stringify(node.parameters);
+    let match;
+    templateRegex.lastIndex = 0; // Reset regex state
+
+    while ((match = templateRegex.exec(paramStr)) !== null) {
+      const sourceId = match[1];
+
+      // Validate source exists in the DAG
+      if (!nodeIds.has(sourceId)) continue;
+      // Prevent self-loops
+      if (sourceId === node.id) continue;
+      // Prevent duplicate data edges
+      const edgeKey = `${sourceId}->${node.id}`;
+      if (existingDataEdges.has(edgeKey)) continue;
+
+      existingDataEdges.add(edgeKey);
+      recipe.edges.push({
+        source: sourceId,
+        target: node.id,
+        label: 'data',
+        type: 'data_flow',
+      });
+    }
+  }
+
+  return recipe;
 }
 
 // ══════════════════════════════════════════════════════════════

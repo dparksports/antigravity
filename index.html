@@ -253,6 +253,17 @@
       <div id="mcp-relay-status" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 8px; display: none;"></div>
     </div>
 
+    <!-- v2.0.1: Episodic Memory Manager -->
+    <div style="background: var(--bg-primary); border: 1px solid var(--edge-color); border-radius: 8px; padding: 20px; margin-top: 12px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+        <p style="font-weight: 600; font-size: 0.9rem; margin: 0;">🧠 Global Director Preferences</p>
+        <button class="btn btn-ghost" id="btn-clear-memories" style="font-size: 0.7rem; padding: 4px 10px;">Clear All</button>
+      </div>
+      <div id="memory-list" style="max-height: 150px; overflow-y: auto; font-size: 0.8rem; color: var(--text-muted);">
+        <p style="opacity: 0.5; font-style: italic;">No memories saved yet.</p>
+      </div>
+    </div>
+
     <button class="btn btn-ghost" id="btn-boot-heuristic" style="margin-top: 16px; font-size: 0.75rem;">
       Skip for now (Use Basic Heuristic Engine)
     </button>

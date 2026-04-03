@@ -67,6 +67,24 @@ export class Ledger {
     return [...this._episodicMemories];
   }
 
+  /**
+   * v2.0.1: Remove a single memory by index.
+   */
+  removeMemory(index) {
+    if (index >= 0 && index < this._episodicMemories.length) {
+      this._episodicMemories.splice(index, 1);
+      saveToStorage('episodic_memories', this._episodicMemories);
+    }
+  }
+
+  /**
+   * v2.0.1: Clear all episodic memories.
+   */
+  clearMemories() {
+    this._episodicMemories = [];
+    saveToStorage('episodic_memories', this._episodicMemories);
+  }
+
   // ── Telemetry Events ──
 
   logEvent(event) {

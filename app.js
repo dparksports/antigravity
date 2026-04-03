@@ -553,6 +553,15 @@ function setupEngineBay() {
       statusEl.style.color = '#ef4444';
     }
   });
+
+  // v2.0.1: Episodic Memory Manager
+  renderMemoryList();
+
+  document.getElementById('btn-clear-memories')?.addEventListener('click', () => {
+    ledger.clearMemories();
+    renderMemoryList();
+    showToast('All global preferences cleared', 'info');
+  });
 }
 
 function closeEngineBay() {
@@ -561,6 +570,41 @@ function closeEngineBay() {
     modal.style.opacity = '0';
     setTimeout(() => modal.remove(), 300);
   }
+}
+
+/**
+ * v2.0.1: Render episodic memories in the Engine Bay modal.
+ */
+function renderMemoryList() {
+  const container = document.getElementById('memory-list');
+  if (!container) return;
+
+  const memories = ledger.getMemories();
+
+  if (memories.length === 0) {
+    container.innerHTML = '<p style="opacity: 0.5; font-style: italic;">No memories saved yet.</p>';
+    return;
+  }
+
+  container.innerHTML = memories.map((m, i) => `
+    <div style="display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--edge-color);">
+      <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${m.text}</span>
+      <button class="btn-memory-delete" data-index="${i}" style="
+        background: none; border: none; color: #ef4444; cursor: pointer; font-size: 0.8rem;
+        padding: 2px 6px; opacity: 0.6; transition: opacity 0.2s;
+      " onmouseover="this.style.opacity=1" onmouseout="this.style.opacity=0.6">✕</button>
+    </div>
+  `).join('');
+
+  // Wire delete buttons
+  container.querySelectorAll('.btn-memory-delete').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      const idx = parseInt(e.target.dataset.index, 10);
+      ledger.removeMemory(idx);
+      renderMemoryList();
+      showToast('Memory removed', 'info', 1500);
+    });
+  });
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -692,11 +736,11 @@ function handleWorkerMessage(e) {
 
   // v2.0 P3: Handle Autonomous Healing result from worker
   else if (type === 'heal_result') {
-    const { newParameters, healError } = e.data;
+    const { nodeId, newParameters, healError } = e.data;
     if (newParameters) {
       updateHUD('> 🤖 Auto-heal successful — retrying tool…');
       showToast('🤖 Auto-healed! Retrying…', 'success', 2000);
-      chronicler.resumeAutonomy(newParameters);
+      chronicler.resumeAutonomy(newParameters, nodeId);
     } else {
       updateHUD(`> 🤖 Auto-heal failed: ${healError || 'No correction found'}`);
       showToast('Auto-heal failed — falling back to divergence', 'warning', 3000);

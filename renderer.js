@@ -208,6 +208,29 @@ export class DAGRenderer {
           'line-style': 'solid',
         }
       },
+      // v3.0: Data-flow edges (ContextBus lexical scoping)
+      {
+        selector: 'edge[type="data_flow"]',
+        style: {
+          'line-style': 'dashed',
+          'line-dash-pattern': [4, 4],
+          'line-color': '#00e5ff',
+          'target-arrow-color': '#00e5ff',
+          'target-arrow-shape': 'triangle',
+          'arrow-scale': 0.6,
+          'curve-style': 'unbundled-bezier',
+          'control-point-distances': [20],
+          'control-point-weights': [0.5],
+          'opacity': 0.4,
+          'width': 1.5,
+          'label': 'data',
+          'font-size': '8px',
+          'color': '#00e5ff',
+          'text-rotation': 'autorotate',
+          'text-margin-y': -8,
+          'text-opacity': 0.6,
+        }
+      },
       // Highlighted edge
       {
         selector: 'edge.highlighted',
@@ -334,10 +357,11 @@ export class DAGRenderer {
       elements.push({
         group: 'edges',
         data: {
-          id: `${edge.source}-${edge.target}`,
+          id: `${edge.source}-${edge.target}-${edge.type || 'control'}`,
           source: edge.source,
           target: edge.target,
           label: edge.label || 'then',
+          type: edge.type || 'control_flow',
         }
       });
     }

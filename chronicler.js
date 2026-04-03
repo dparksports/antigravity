@@ -494,13 +494,17 @@ export class Chronicler {
 
   /**
    * v2.0 P3: Resume from an Autonomous Healing attempt.
-   * Injects the corrected parameters from the LLM back into the node.
+   * v2.0.1: Accept nodeId for exact-match targeting (Amnesiac Healer fix).
    */
-  resumeAutonomy(newParameters) {
-    if (newParameters) {
-      // Stash on the node; the retry loop will pick it up.
-      // Trap 1 fix: Use _healTracker Set to find the node awaiting heal
-      // (instead of the old _healRetryCount which polluted the recipe snapshot).
+  resumeAutonomy(newParameters, nodeId = null) {
+    if (newParameters && nodeId) {
+      // Exact-match: find the node by ID directly
+      const node = this._currentRecipe?.script_nodes?.find(n => n.id === nodeId);
+      if (node) {
+        node._healedParams = newParameters;
+      }
+    } else if (newParameters) {
+      // Fallback: first node in healTracker without params (legacy compat)
       const nodes = this._currentRecipe?.script_nodes;
       if (nodes) {
         for (const n of nodes) {

@@ -149,8 +149,8 @@ export function compileToLangGraph(recipe) {
         lines.push(`${indent}sub_wf.set_entry_point("${sanitizePythonName(childNodes[0].action)}")`);
       }
 
-      // Internal edges
-      const internalEdges = (recipe.edges || []).filter(e => childIds.has(e.source) && childIds.has(e.target));
+      // Internal edges (exclude data_flow — LangGraph handles data via TypedDict state)
+      const internalEdges = (recipe.edges || []).filter(e => childIds.has(e.source) && childIds.has(e.target) && e.type !== 'data_flow');
       if (internalEdges.length > 0) {
         for (const edge of internalEdges) {
           const sn = recipe.script_nodes.find(n => n.id === edge.source);
@@ -239,10 +239,11 @@ export function compileToLangGraph(recipe) {
     lines.push('');
   }
 
-  // Add edges
+  // Add edges (exclude data_flow — LangGraph handles data via TypedDict state)
   lines.push(`${indent}# Add edges (derived from DAG topology)`);
-  if (recipe.edges && recipe.edges.length > 0) {
-    for (const edge of recipe.edges) {
+  const controlEdges = (recipe.edges || []).filter(e => e.type !== 'data_flow');
+  if (controlEdges.length > 0) {
+    for (const edge of controlEdges) {
       const sourceNode = recipe.script_nodes.find(n => n.id === edge.source);
       const targetNode = recipe.script_nodes.find(n => n.id === edge.target);
       if (sourceNode && targetNode) {
