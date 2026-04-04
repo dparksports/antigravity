@@ -70,6 +70,10 @@ export class Ledger {
         const remoteBranches = this.yMap.get('branches');
         if (remoteBranches) {
           this._branches = new Map(remoteBranches);
+          // Trap 22 fix: Sync local HEAD pointer to prevent undo from wrong position
+          if (this._branches.has(this._currentBranch)) {
+            this._headId = this._branches.get(this._currentBranch);
+          }
           if (window._refreshBranchSelector) window._refreshBranchSelector();
         }
       }

@@ -186,6 +186,17 @@ async function initModules() {
   // World Simulator
   world = new WorldSimulator();
 
+  // Trap 20 fix: Sync ContextBus to network on every world mutation
+  world.onChange(state => {
+    if (yState && state.context_bus) {
+      const local = JSON.stringify(state.context_bus);
+      const remote = JSON.stringify(yState.get('context_bus'));
+      if (local !== remote) {
+        yState.set('context_bus', deepClone(state.context_bus));
+      }
+    }
+  });
+
   // Ledger
   ledger = new Ledger();
 
@@ -922,6 +933,7 @@ function handleNodeAltClick(nodeData) {
     node.isBreakpoint ? 'warning' : 'success',
     2000
   );
+  syncStateToNetwork(); // Trap 23 fix: Broadcast breakpoint toggle
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -952,6 +964,7 @@ function handleAssumptionDblClick(nodeData) {
     modal.classList.remove('active');
     showToast('Assumption approved', 'success');
     updateInspector(currentRecipe);
+    syncStateToNetwork(); // Trap 23 fix
   };
   
   // Refine
@@ -975,6 +988,7 @@ function handleAssumptionDblClick(nodeData) {
       renderer.render(currentRecipe);
       updateInspector(currentRecipe);
       ledger.snapshot(currentRecipe, `Refined assumption: ${refinement}`);
+      syncStateToNetwork(); // Trap 23 fix
     }
     modal.classList.remove('active');
     showToast('Assumption refined', 'success');
@@ -988,6 +1002,7 @@ function handleAssumptionDblClick(nodeData) {
       renderer.render(currentRecipe);
       updateInspector(currentRecipe);
       ledger.snapshot(currentRecipe, 'Rejected assumption');
+      syncStateToNetwork(); // Trap 23 fix
     }
     modal.classList.remove('active');
     showToast('Assumption rejected', 'info');
@@ -1591,19 +1606,26 @@ function initMultiplayer() {
         showToast('DAG synchronized with remote collaborator', 'info');
       }
     }
+
+    // Trap 20 fix: Hydrate local ContextBus from remote peers
+    if (event.keysChanged.has('context_bus')) {
+      const remoteBus = yState.get('context_bus');
+      if (remoteBus && JSON.stringify(remoteBus) !== JSON.stringify(world.state.context_bus)) {
+        world.state.context_bus = deepClone(remoteBus);
+        if (world._notify) world._notify();
+      }
+    }
   });
 
-  // Track cursor position over the canvas
-  const canvas = document.getElementById('panel-canvas');
-  if (canvas) {
-    canvas.addEventListener('mousemove', e => {
-      const rect = canvas.getBoundingClientRect();
-      yAwareness.setLocalStateField('cursor', {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-      });
+  // Trap 21 fix: Use Cytoscape model coordinates instead of screen pixels
+  // This ensures cursors stay accurate across different zoom/pan levels
+  if (renderer && renderer.cy) {
+    renderer.cy.on('mousemove', e => {
+      if (e.position) {
+        yAwareness.setLocalStateField('cursor', { x: e.position.x, y: e.position.y });
+      }
     });
-    canvas.addEventListener('mouseleave', () => {
+    renderer.cy.on('mouseout', () => {
       yAwareness.setLocalStateField('cursor', null);
     });
   }
@@ -1640,7 +1662,13 @@ function renderRemoteCursors() {
       container.appendChild(cursorEl);
     }
 
-    cursorEl.style.transform = `translate(${state.cursor.x}px, ${state.cursor.y}px)`;
+    // Trap 21 fix: Convert model coordinates to screen pixels via Cytoscape viewport
+    if (renderer && renderer.cy) {
+      const renderedPos = renderer.cy.renderedPosition(state.cursor);
+      cursorEl.style.transform = `translate(${renderedPos.x}px, ${renderedPos.y}px)`;
+    } else {
+      cursorEl.style.transform = `translate(${state.cursor.x}px, ${state.cursor.y}px)`;
+    }
   });
 
   // Cleanup disconnected or off-canvas cursors
