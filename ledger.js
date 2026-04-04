@@ -48,6 +48,32 @@ export class Ledger {
 
     // v2.0 P2: Episodic Memory — global Director preferences (cross-recipe RAG)
     this._episodicMemories = loadFromStorage('episodic_memories') || [];
+
+    // v5.0 P3: Yjs CRDT integration
+    this.yMap = null;
+  }
+
+  // ── v5.0 P3: CRDT Network Sync ──
+
+  /**
+   * Bind this Ledger to a Yjs document for distributed replication.
+   * Remote commits and branch ops automatically hydrate the local tree.
+   */
+  setYDoc(ydoc) {
+    this.yMap = ydoc.getMap('ledger');
+    this.yMap.observe(event => {
+      if (event.keysChanged.has('snapshots')) {
+        const remoteSnaps = this.yMap.get('snapshots');
+        if (remoteSnaps) this._snapshotMap = new Map(remoteSnaps);
+      }
+      if (event.keysChanged.has('branches')) {
+        const remoteBranches = this.yMap.get('branches');
+        if (remoteBranches) {
+          this._branches = new Map(remoteBranches);
+          if (window._refreshBranchSelector) window._refreshBranchSelector();
+        }
+      }
+    });
   }
 
   // ── v2.0: Episodic Memory (Global Director Preferences) ──
@@ -249,6 +275,11 @@ export class Ledger {
       entries: Array.from(this._branches.entries()),
       current: this._currentBranch,
     });
+
+    // v5.0 P3: Replicate branch pointers to network
+    if (this.yMap) {
+      this.yMap.set('branches', Array.from(this._branches.entries()));
+    }
   }
 
   /**
@@ -511,6 +542,11 @@ export class Ledger {
       rootId: this._rootId,
       headId: this._headId,
     });
+
+    // v5.0 P3: Replicate snapshot DAG tree to network
+    if (this.yMap) {
+      this.yMap.set('snapshots', Array.from(this._snapshotMap.entries()));
+    }
   }
 
   // ══════════════════════════════════════════════════════════════

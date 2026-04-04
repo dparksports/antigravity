@@ -18,6 +18,12 @@ import {
   initDurableCache
 } from './utils.js';
 
+// v5.0 P3: Collaborative Multiplayer via Yjs CRDTs
+import * as Y from 'https://esm.sh/yjs@13.6.1';
+import { WebrtcProvider } from 'https://esm.sh/y-webrtc@10.3.0?deps=yjs@13.6.1';
+
+let ydoc, yprovider, yState, yAwareness;
+
 // ══════════════════════════════════════════════════════════════
 // FSM VIEW MODES
 // ══════════════════════════════════════════════════════════════
@@ -44,6 +50,9 @@ let originalRecipe = null; // Before mutations
 // Module instances
 let editor, renderer, voice, world, ledger, chronicler, scrubber, interrogator, continuity;
 let worker;
+
+// v5.0 P3: Expose refreshBranchSelector for remote Ledger updates
+window._refreshBranchSelector = null;
 
 // ══════════════════════════════════════════════════════════════
 // INITIALIZATION
@@ -80,6 +89,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Engine Bay boot sequence
   setupEngineBay();
+
+  // v5.0 P3: Initialize Network Swarm AFTER modules are ready
+  initMultiplayer();
+  ledger.setYDoc(ydoc);
+  window._refreshBranchSelector = refreshBranchSelector;
 
   // Restore previous session from DurableCache, or load demo
   if (ledger.snapshotCount > 0) {
@@ -685,6 +699,7 @@ function handleWorkerMessage(e) {
 
       updateHUD('> Recipe ready.');
       updateStage(1);
+      syncStateToNetwork(); // v5.0 P3
     } else {
       updateHUD('> No actionable content detected.');
     }
@@ -797,6 +812,7 @@ function handleWorkerMessage(e) {
             window._pendingMutation = null;
             setMode(MODES.STUDIO);
             showToast(`Timeline ${idx + 1} committed`, 'success');
+            syncStateToNetwork(); // v5.0 P3
           });
         });
 
@@ -1353,6 +1369,7 @@ function setupTopBarEvents() {
       refreshBranchSelector();
       showToast(`Switched to branch: ${branchName}`, 'success');
       updateHUD(`> Checked out branch: ${branchName}`);
+      syncStateToNetwork(); // v5.0 P3
     } else {
       showToast(`Branch '${branchName}' has no snapshots yet`, 'warning');
     }
@@ -1434,6 +1451,7 @@ function setupCanvasEvents() {
       renderer.render(currentRecipe);
       updateInspector(currentRecipe);
       window._pendingMutation = null;
+      syncStateToNetwork(); // v5.0 P3
     }
     setMode(MODES.STUDIO);
     updateStage(1);
@@ -1500,6 +1518,7 @@ function performUndo() {
   editor.setText(rebuildNarrativeText(recipe));
   updateUndoRedoButtons();
   showToast('Undone', 'info');
+  syncStateToNetwork(); // v5.0 P3
 }
 
 function performRedo() {
@@ -1511,6 +1530,7 @@ function performRedo() {
   editor.setText(rebuildNarrativeText(recipe));
   updateUndoRedoButtons();
   showToast('Redone', 'info');
+  syncStateToNetwork(); // v5.0 P3
 }
 
 /** Rebuild narrative text from recipe nodes for editor sync */
@@ -1526,6 +1546,117 @@ function updateUndoRedoButtons() {
   const redoBtn = document.getElementById('btn-redo');
   if (undoBtn) undoBtn.disabled = !ledger.canUndo;
   if (redoBtn) redoBtn.disabled = !ledger.canRedo;
+}
+
+// ══════════════════════════════════════════════════════════════
+// v5.0 P3: COLLABORATIVE MULTIPLAYER (CRDTs + WebRTC)
+// ══════════════════════════════════════════════════════════════
+
+function initMultiplayer() {
+  ydoc = new Y.Doc();
+  yprovider = new WebrtcProvider('antigravity-enterprise-studio-v5', ydoc, {
+    signaling: ['wss://signaling.yjs.dev'],
+  });
+  yState = ydoc.getMap('antigravity');
+  yAwareness = yprovider.awareness;
+
+  // Assign random identity
+  const colors = ['#f97316', '#0ea5e9', '#8b5cf6', '#10b981', '#f43f5e', '#eab308', '#00e5ff'];
+  const myColor = colors[Math.floor(Math.random() * colors.length)];
+  const myName = 'Director ' + Math.floor(Math.random() * 1000);
+  yAwareness.setLocalStateField('user', { name: myName, color: myColor });
+
+  // Update peer count badge + render cursors on awareness changes
+  yAwareness.on('change', () => {
+    const states = Array.from(yAwareness.getStates().values());
+    const onlineCount = states.filter(s => s.user).length;
+    const badge = document.getElementById('multiplayer-badge');
+    if (badge) {
+      badge.textContent = `👥 ${onlineCount} Online`;
+      badge.style.borderColor = onlineCount > 1 ? 'rgba(0, 229, 255, 0.8)' : 'rgba(0, 229, 255, 0.3)';
+    }
+    renderRemoteCursors();
+  });
+
+  // Observe remote recipe mutations and patch local UI
+  yState.observe(event => {
+    if (event.keysChanged.has('recipe')) {
+      const remoteRecipe = yState.get('recipe');
+      if (remoteRecipe && JSON.stringify(remoteRecipe) !== JSON.stringify(currentRecipe)) {
+        currentRecipe = deepClone(remoteRecipe);
+        originalRecipe = structuredClone(currentRecipe);
+        renderer.render(currentRecipe);
+        updateInspector(currentRecipe);
+        editor.setText(rebuildNarrativeText(currentRecipe));
+        showToast('DAG synchronized with remote collaborator', 'info');
+      }
+    }
+  });
+
+  // Track cursor position over the canvas
+  const canvas = document.getElementById('panel-canvas');
+  if (canvas) {
+    canvas.addEventListener('mousemove', e => {
+      const rect = canvas.getBoundingClientRect();
+      yAwareness.setLocalStateField('cursor', {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      });
+    });
+    canvas.addEventListener('mouseleave', () => {
+      yAwareness.setLocalStateField('cursor', null);
+    });
+  }
+}
+
+function renderRemoteCursors() {
+  const container = document.getElementById('panel-canvas');
+  if (!container || !yAwareness) return;
+
+  const states = Array.from(yAwareness.getStates().entries());
+  const myClientId = yAwareness.clientID;
+
+  // Render or update each remote cursor
+  states.forEach(([clientId, state]) => {
+    if (clientId === myClientId || !state.user || !state.cursor) return;
+
+    let cursorEl = document.getElementById(`cursor-${clientId}`);
+    if (!cursorEl) {
+      cursorEl = document.createElement('div');
+      cursorEl.id = `cursor-${clientId}`;
+      cursorEl.className = 'remote-cursor';
+
+      const pointer = document.createElement('div');
+      pointer.className = 'cursor-pointer';
+      pointer.style.borderTopColor = state.user.color;
+
+      const label = document.createElement('div');
+      label.className = 'cursor-label';
+      label.style.backgroundColor = state.user.color;
+      label.textContent = state.user.name;
+
+      cursorEl.appendChild(pointer);
+      cursorEl.appendChild(label);
+      container.appendChild(cursorEl);
+    }
+
+    cursorEl.style.transform = `translate(${state.cursor.x}px, ${state.cursor.y}px)`;
+  });
+
+  // Cleanup disconnected or off-canvas cursors
+  const activeIds = new Set(
+    states.filter(([, s]) => s.cursor).map(([id]) => `cursor-${id}`)
+  );
+  container.querySelectorAll('.remote-cursor').forEach(el => {
+    if (!activeIds.has(el.id)) el.remove();
+  });
+}
+
+/** Push local recipe state to the Yjs network for all connected peers */
+function syncStateToNetwork() {
+  if (yState && currentRecipe) {
+    yState.set('recipe', currentRecipe);
+  }
 }
 
 // ══════════════════════════════════════════════════════════════
