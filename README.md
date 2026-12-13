@@ -210,12 +210,12 @@ The entire engine runs in your browser. Clone it. Break it. Direct it. Make it y
 
 ---
 
-## License
-
-Apache License 2.0
-
----
-
 <p align="center">
   <em>"We don't need to write code to build software anymore. We just need a well-documented, state-aware argument with the machine."</em>
 </p>
+
+---
+
+Copyright © 2026 Dan Park.
+Released under the [Apache License 2.0](LICENSE).
+Made with ❤️ in California.
